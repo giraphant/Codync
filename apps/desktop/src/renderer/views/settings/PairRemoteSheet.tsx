@@ -46,7 +46,8 @@ export function PairRemoteSheet({ open, onClose }: { open: boolean; onClose: () 
     }
   }
 
-  const errorMessage = localError ?? (pairing.kind === 'error' ? pairing.message : null)
+  const liveError = preview && !preview.ok && preview.reason === 'networkInvite' ? preview.message : null
+  const errorMessage = localError ?? liveError ?? (pairing.kind === 'error' ? pairing.message : null)
 
   return (
     <Sheet open={open} onClose={close} width={480}>
@@ -61,7 +62,7 @@ export function PairRemoteSheet({ open, onClose }: { open: boolean; onClose: () 
                   {formatCheckCode(pairing.checkCode)}
                 </Text>
                 <Text size="caption" tone="secondary" className="settings-centered">
-                  {tr('Confirm that this 6-digit code matches what the remote computer shows in Codync or `codync-host pair`.')}
+                  {tr('Confirm this 6-digit code in Codync on the remote computer, or run `codync-host access approve {code}` there.').replaceAll('{code}', pairing.checkCode)}
                 </Text>
                 <HStack gap={8} align="center">
                   <Spinner size={14} />
@@ -72,13 +73,13 @@ export function PairRemoteSheet({ open, onClose }: { open: boolean; onClose: () 
             </CardSection>
           ) : (
             <>
-              <CardSection footer="Run `codync-host pair` on the remote computer (or open Pair phone there) and paste its codync://pair link.">
+              <CardSection footer="Run `codync-host pair --json` on the remote computer and paste the full JSON output or `codync://pair` link.">
                 <HStack gap={12} className="settings-row">
-                  <Text tone="text">{tr('Pairing link')}</Text>
+                  <Text tone="text">{tr('Pairing link or JSON')}</Text>
                   <input
                     className="settings-field"
-                    aria-label={tr('Pairing link')}
-                    placeholder="codync://pair?v=3&..."
+                    aria-label={tr('Pairing link or JSON')}
+                    placeholder={tr('codync://pair?v=3&... or pair --json')}
                     value={link}
                     disabled={busy}
                     spellCheck={false}
@@ -124,7 +125,7 @@ export function PairRemoteSheet({ open, onClose }: { open: boolean; onClose: () 
               </Text>
 
               <Reveal show={errorMessage !== null}>
-                <Text size="caption" tone="danger">{errorMessage}</Text>
+                <Text size="caption" tone="danger">{errorMessage ? tr(errorMessage) : null}</Text>
               </Reveal>
 
               <HStack gap={8} align="center">

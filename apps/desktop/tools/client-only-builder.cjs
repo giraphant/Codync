@@ -65,7 +65,7 @@ async function verifyClientOnlyAfterPack(context) {
   // When signing with a Developer ID certificate, electron-builder runs @electron/osx-sign right after afterPack
   // so every nested framework, helper, dylib and the outer .app gets signed inside-out with hardened runtime.
   if (context.electronPlatformName === 'darwin' && !signing.enabled) {
-    const productName = context.packager?.appInfo?.productFilename || 'Codync Client'
+    const productName = context.packager?.appInfo?.productFilename || 'Codync Solo'
     const appPath = join(context.appOutDir, `${productName}.app`)
     if (existsSync(join(appPath, 'Contents/MacOS'))) {
       // Seal Info.plist, resources and bundle identifier with a clean ad-hoc signature so macOS arm64 accepts the app after quarantine removal.
@@ -79,11 +79,11 @@ module.exports = {
   ...base,
   beforePack: verifyClientOnlyBeforePack,
   afterPack: verifyClientOnlyAfterPack,
-  appId: 'com.pokai.Codync.client',
-  productName: 'Codync Client',
+  appId: 'com.pokai.Codync.solo',
+  productName: 'Codync Solo',
   extraMetadata: {
-    name: 'codync-client',
-    productName: 'Codync Client',
+    name: 'codync-solo',
+    productName: 'Codync Solo',
   },
   directories: {
     output: 'dist/client-only',
@@ -94,21 +94,21 @@ module.exports = {
     { from: 'resources/tray', to: 'tray' },
   ],
   protocols: [
-    { name: 'Codync Client', schemes: ['codync'] },
+    { name: 'Codync Solo', schemes: ['codync'] },
   ],
   publish: null,
   mac: {
     ...base.mac,
     ...createClientOnlyMacSigningConfig(base.mac, process.env),
     target: [{ target: 'dmg', arch: [targetArch] }],
-    artifactName: 'Codync-Client-Only-${arch}.${ext}',
+    artifactName: 'Codync-Solo-${arch}.${ext}',
     signIgnore: [],
     extraResources: [],
     extraFiles: [],
   },
   dmg: {
     ...base.dmg,
-    artifactName: 'Codync-Client-Only-${arch}.dmg',
+    artifactName: 'Codync-Solo-${arch}.dmg',
     background: existsSync(dmgBackground) ? 'build/client-only/dmg-background.tiff' : undefined,
     sign: false,
     writeUpdateInfo: false,

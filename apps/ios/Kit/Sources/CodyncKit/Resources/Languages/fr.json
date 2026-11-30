@@ -2627,5 +2627,18 @@
   "Run without a local host, telemetry, auto-updates or cloud sign-in (takes effect on next launch).": "Exécuter sans hôte local, télémétrie, mises à jour automatiques ni connexion cloud (prend effet au prochain lancement).",
   "This launch is overridden by --client-only / --no-client-only on the command line.": "Ce lancement est remplacé par --client-only / --no-client-only en ligne de commande.",
   "This launch is overridden by the CODYNC_CLIENT_ONLY environment variable.": "Ce lancement est remplacé par la variable d’environnement CODYNC_CLIENT_ONLY.",
-  "Voice keys are stored on each remote host rather than in client-only mode.": "Les clés vocales sont stockées sur chaque hôte distant plutôt qu’en mode client uniquement."
+  "Voice keys are stored on each remote host rather than in client-only mode.": "Les clés vocales sont stockées sur chaque hôte distant plutôt qu’en mode client uniquement.",
+  "Pairing link or JSON": "Lien d’appairage ou JSON",
+  "codync://pair?v=3&... or pair --json": "codync://pair?v=3&... ou pair --json",
+  "Run `codync-host pair --json` on the remote computer and paste the full JSON output or `codync://pair` link.": "Exécutez `codync-host pair --json` sur l’ordinateur distant et collez la sortie JSON complète ou le lien `codync://pair`.",
+  "That's a computer-to-computer network invite (codync-network:), not a device pairing link. Run `codync-host pair --json` on the remote computer and paste its output here.": "Il s’agit d’une invitation réseau entre ordinateurs (codync-network:), pas d’un lien d’appairage d’appareil. Exécutez `codync-host pair --json` sur l’ordinateur distant et collez sa sortie ici.",
+  "Paste a pairing link or codync-host pair --json output from the remote computer.": "Collez un lien d’appairage ou la sortie de codync-host pair --json depuis l’ordinateur distant.",
+  "That doesn't look like a Codync pairing link or pair --json output.": "Cela ne ressemble pas à un lien d’appairage Codync ni à une sortie pair --json.",
+  "Expected a codync://pair link.": "Un lien codync://pair était attendu.",
+  "This pairing link version is not supported. Update Codync on the remote computer.": "Cette version du lien d’appairage n’est pas prise en charge. Mettez à jour Codync sur l’ordinateur distant.",
+  "The pairing link is incomplete.": "Le lien d’appairage est incomplet.",
+  "The pairing link contains invalid keys or code.": "Le lien d’appairage contient des clés ou un code invalides.",
+  "The custom host address is not a valid host:port or URL.": "L’adresse d’hôte personnalisée n’est pas un host:port ou une URL valide.",
+  "No direct network address found. Enter the remote host address (e.g. 192.168.1.10:19222).": "Aucune adresse réseau directe trouvée. Saisissez l’adresse de l’hôte distant (ex. 192.168.1.10:19222).",
+  "Confirm this 6-digit code in Codync on the remote computer, or run `codync-host access approve {code}` there.": "Confirmez ce code à 6 chiffres dans Codync sur l’ordinateur distant ou exécutez `codync-host access approve {code}` dessus."
 }

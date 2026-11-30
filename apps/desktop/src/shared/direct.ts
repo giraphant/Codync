@@ -18,7 +18,7 @@ export interface DirectComputer {
 }
 
 export interface DirectPairingInput {
-  /** A `codync://pair?v=3&...` (or `codync-dev://pair?v=3&...`) pairing link. */
+  /** A `codync://pair?v=3&...` (or `codync-dev://pair?v=3&...`) link, or raw `codync-host pair --json` output. */
   link: string
   /** Optional explicit host address (e.g. `100.64.0.10:19222` or `https://mini.ts.net`) tried first. */
   addressOverride?: string
@@ -60,6 +60,11 @@ export interface DirectBridge {
 }
 
 const B64URL = /^[A-Za-z0-9_-]+$/
+const NETWORK_INVITE_RE = /(?:^|[^\w-])codync-network:/i
+const EMBEDDED_PAIR_URL_RE = /(?:^|[^\w-])(codync(?:-dev)?:\/\/pair\?[^\s"'`<>)}\]]+)/i
+
+export const NETWORK_INVITE_ERROR =
+  "That's a computer-to-computer network invite (codync-network:), not a device pairing link. Run `codync-host pair --json` on the remote computer and paste its output here."
 
 /** Checks that `value` is a base64url string decoding to exactly `expectedBytes` bytes (browser & Node safe). */
 export function isBase64UrlOfLength(value: string, expectedBytes: number): boolean {
@@ -121,21 +126,131 @@ export function formatCheckCode(code: string): string {
   return clean.length === 6 ? `${clean.slice(0, 3)} ${clean.slice(3)}` : clean
 }
 
-/**
- * Parses a v3 pairing link (`codync://pair?v=3&name=...&id=...&sk=...&bk=...&code=...&urls=...`).
- * Matches `apps/ios/Kit/Sources/CodyncKit/Client/Pairing.swift` (cryptographic id↔sk binding is
- * additionally verified in the main process before dialing).
- */
-export function parsePairingLink(raw: string, addressOverride?: string): { ok: true; value: DirectPairingPreview } | { ok: false; message: string } {
-  const trimmed = raw.trim()
-  if (!trimmed) return { ok: false, message: 'Paste a pairing link from the remote computer.' }
+function unwrapOuter(text: string): string {
+  let s = text.trim()
+  const pairs: readonly [string, string][] = [
+    ['"', '"'],
+    ["'", "'"],
+    ['`', '`'],
+    ['<', '>'],
+    ['(', ')'],
+  ]
+  let changed = true
+  while (changed && s.length >= 2) {
+    changed = false
+    for (const [open, close] of pairs) {
+      if (s.startsWith(open) && s.endsWith(close)) {
+        s = s.slice(open.length, -close.length).trim()
+        changed = true
+        break
+      }
+    }
+  }
+  return s
+}
+
+/** Extracts `pairingUrl` (from `codync-host pair --json`) or `url` from a JSON object, even with surrounding terminal text. */
+function parseEmbeddedJsonPairing(text: string): { link: string; urls: string[] } | null {
+  const candidates: string[] = []
+  if (text.startsWith('{') && text.endsWith('}')) {
+    candidates.push(text)
+  }
+  let depth = 0
+  let start = -1
+  let inString = false
+  let escaped = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!
+    if (depth === 0) {
+      if (ch === '{') {
+        start = i
+        depth = 1
+        inString = false
+        escaped = false
+      }
+      continue
+    }
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+    } else if (ch === '{') {
+      depth++
+    } else if (ch === '}') {
+      depth--
+      if (depth === 0 && start >= 0) {
+        const slice = text.slice(start, i + 1)
+        if (slice !== text) candidates.push(slice)
+        start = -1
+      }
+    }
+  }
+  let fallback: { link: string; urls: string[] } | null = null
+  for (const candidate of candidates) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(candidate)
+    } catch {
+      continue
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+    const record = parsed as Record<string, unknown>
+    const rawLink =
+      typeof record.pairingUrl === 'string' && record.pairingUrl.trim()
+        ? record.pairingUrl.trim()
+        : typeof record.url === 'string' && record.url.trim()
+          ? record.url.trim()
+          : null
+    if (!rawLink) continue
+    const urls = Array.isArray(record.urls)
+      ? record.urls.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+      : []
+    const hit = { link: rawLink, urls }
+    if (/^codync(?:-dev)?:\/\//i.test(rawLink)) return hit
+    fallback ??= hit
+  }
+  return fallback
+}
+
+function extractPairingCandidate(trimmed: string): { link: string; extraUrls: string[] } | null {
+  const fromJson = parseEmbeddedJsonPairing(trimmed)
+  if (fromJson && /^codync(?:-dev)?:\/\//i.test(fromJson.link)) {
+    return { link: fromJson.link, extraUrls: fromJson.urls }
+  }
+
+  const unwrapped = unwrapOuter(trimmed)
+  if (/^codync(?:-dev)?:\/\//i.test(unwrapped) && !/[\r\n]/.test(unwrapped)) {
+    return { link: unwrapped, extraUrls: [] }
+  }
+
+  const embedded = EMBEDDED_PAIR_URL_RE.exec(trimmed)
+  if (embedded?.[1]) {
+    return { link: embedded[1].replace(/[,.;]+$/, ''), extraUrls: [] }
+  }
+
+  if (fromJson) return { link: fromJson.link, extraUrls: fromJson.urls }
+  return null
+}
+
+function parsePairingCandidate(
+  candidate: string,
+  extraUrls: readonly string[],
+  addressOverride?: string,
+): { ok: true; value: DirectPairingPreview } | { ok: false; message: string; reason?: 'networkInvite' } {
   let url: URL
   try {
-    url = new URL(trimmed)
+    url = new URL(candidate)
   } catch {
-    return { ok: false, message: "That doesn't look like a Codync pairing link." }
+    return { ok: false, message: "That doesn't look like a Codync pairing link or pair --json output." }
   }
   const scheme = url.protocol.toLowerCase()
+  if (scheme === 'codync-network:') {
+    return { ok: false, message: NETWORK_INVITE_ERROR, reason: 'networkInvite' }
+  }
   if (scheme !== 'codync:' && scheme !== 'codync-dev:') {
     return { ok: false, message: 'Expected a codync://pair link.' }
   }
@@ -169,12 +284,48 @@ export function parsePairingLink(raw: string, addressOverride?: string): { ok: t
     if (!normalized) return { ok: false, message: 'The custom host address is not a valid host:port or URL.' }
     overrideList.push(normalized)
   }
-  const urls = normalizeDirectURLs([...overrideList, ...rawUrls])
+  const urls = normalizeDirectURLs([...overrideList, ...rawUrls, ...extraUrls])
   if (urls.length === 0) {
     return { ok: false, message: 'No direct network address found. Enter the remote host address (e.g. 192.168.1.10:19222).' }
   }
   const cloud = url.searchParams.get('cloud')?.trim() || null
   return { ok: true, value: { computerId, name, signKey, boxKey, code, urls, cloud } }
+}
+
+/**
+ * Parses a v3 pairing link (`codync://pair?v=3&name=...&id=...&sk=...&bk=...&code=...&urls=...`)
+ * or raw `codync-host pair --json` output (tolerating surrounding quotes, newlines, or terminal text).
+ * Matches `apps/ios/Kit/Sources/CodyncKit/Client/Pairing.swift` (cryptographic id↔sk binding is
+ * additionally verified in the main process before dialing).
+ */
+export function parsePairingLink(
+  raw: string,
+  addressOverride?: string,
+): { ok: true; value: DirectPairingPreview } | { ok: false; message: string; reason?: 'networkInvite' } {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    return { ok: false, message: 'Paste a pairing link or codync-host pair --json output from the remote computer.' }
+  }
+
+  const extracted = extractPairingCandidate(trimmed)
+  const candidate = extracted ? extracted.link : unwrapOuter(trimmed)
+  const extraUrls = extracted?.extraUrls ?? []
+
+  if (/^codync-network:/i.test(candidate) || (!extracted && NETWORK_INVITE_RE.test(trimmed))) {
+    return { ok: false, message: NETWORK_INVITE_ERROR, reason: 'networkInvite' }
+  }
+
+  const primary = parsePairingCandidate(candidate, extraUrls, addressOverride)
+  if (primary.ok) return primary
+
+  // Retry once without trailing sentence punctuation (e.g. a bare link copied with a trailing period).
+  const stripped = candidate.replace(/[,.;]+$/, '')
+  if (stripped !== candidate) {
+    const retried = parsePairingCandidate(stripped, extraUrls, addressOverride)
+    if (retried.ok) return retried
+  }
+
+  return primary
 }
 
 /** Merges host-reported URLs into saved URLs while keeping user-pinned addresses first. */

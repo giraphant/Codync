@@ -156,7 +156,11 @@ writeFileSync(
 const backgroundScript = join(repoRoot, 'packaging/dmg/background.swift')
 const dmgBackground = join(stageDir, 'dmg-background.tiff')
 if (existsSync(backgroundScript)) {
-  execFileSync('swift', [backgroundScript, dmgBackground], { cwd: root, stdio: 'inherit' })
+  execFileSync(
+    'swift',
+    [backgroundScript, dmgBackground, 'Codync Solo', 'Then open Codync Solo and pair a remote computer.'],
+    { cwd: root, stdio: 'inherit' },
+  )
 }
 
 const bin = (name) => join(root, 'node_modules/.bin', name)
@@ -186,9 +190,9 @@ execFileSync(bin('electron-builder'), ['--mac', `--${arch}`, '--config', 'tools/
 })
 
 const outDir = join(root, 'dist/client-only')
-const dmgPath = join(outDir, `Codync-Client-Only-${arch}.dmg`)
+const dmgPath = join(outDir, `Codync-Solo-${arch}.dmg`)
 const blockmapPath = `${dmgPath}.blockmap`
-const appDir = join(outDir, arch === 'arm64' ? 'mac-arm64' : 'mac', 'Codync Client.app')
+const appDir = join(outDir, arch === 'arm64' ? 'mac-arm64' : 'mac', 'Codync Solo.app')
 
 if (!existsSync(dmgPath)) {
   throw new Error(`Expected DMG was not created at ${dmgPath}`)

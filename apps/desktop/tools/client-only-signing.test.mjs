@@ -130,7 +130,7 @@ test('resolveNotaryAuth supports keychain profile, API key, and Apple ID while r
 
 test('codesign and notarytool output parsers extract authority, identity hash, and submission status', () => {
   const stderr = [
-    'Executable=/tmp/Codync Client.app/Contents/MacOS/Codync Client',
+    'Executable=/tmp/Codync Solo.app/Contents/MacOS/Codync Solo',
     'Authority=Developer ID Application: Example Developer (ABCDE12345)',
     'Authority=Developer ID Certification Authority',
   ].join('\n')

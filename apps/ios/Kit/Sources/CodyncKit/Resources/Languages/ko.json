@@ -2627,5 +2627,18 @@
   "Run without a local host, telemetry, auto-updates or cloud sign-in (takes effect on next launch).": "로컬 호스트, 원격 측정, 자동 업데이트, 클라우드 로그인 없이 실행합니다(다음 실행 시 적용).",
   "This launch is overridden by --client-only / --no-client-only on the command line.": "이 실행은 명령줄의 --client-only / --no-client-only 옵션으로 재정의되었습니다.",
   "This launch is overridden by the CODYNC_CLIENT_ONLY environment variable.": "이 실행은 CODYNC_CLIENT_ONLY 환경 변수로 재정의되었습니다.",
-  "Voice keys are stored on each remote host rather than in client-only mode.": "음성 키는 클라이언트 전용 모드가 아닌 각 원격 호스트에 저장됩니다."
+  "Voice keys are stored on each remote host rather than in client-only mode.": "음성 키는 클라이언트 전용 모드가 아닌 각 원격 호스트에 저장됩니다.",
+  "Pairing link or JSON": "페어링 링크 또는 JSON",
+  "codync://pair?v=3&... or pair --json": "codync://pair?v=3&... 또는 pair --json",
+  "Run `codync-host pair --json` on the remote computer and paste the full JSON output or `codync://pair` link.": "원격 컴퓨터에서 `codync-host pair --json`을 실행하고 전체 JSON 출력 또는 `codync://pair` 링크를 붙여넣으세요.",
+  "That's a computer-to-computer network invite (codync-network:), not a device pairing link. Run `codync-host pair --json` on the remote computer and paste its output here.": "이것은 호스트 간 네트워크 초대 코드(codync-network:)이며 기기 페어링 링크가 아닙니다. 원격 컴퓨터에서 `codync-host pair --json`을 실행하고 출력을 여기에 붙여넣으세요.",
+  "Paste a pairing link or codync-host pair --json output from the remote computer.": "원격 컴퓨터의 페어링 링크 또는 codync-host pair --json 출력을 붙여넣으세요.",
+  "That doesn't look like a Codync pairing link or pair --json output.": "올바른 Codync 페어링 링크 또는 pair --json 출력이 아닌 것 같습니다.",
+  "Expected a codync://pair link.": "codync://pair 링크가 필요합니다.",
+  "This pairing link version is not supported. Update Codync on the remote computer.": "이 페어링 링크 버전은 지원되지 않습니다. 원격 컴퓨터의 Codync를 업데이트하세요.",
+  "The pairing link is incomplete.": "페어링 링크가 불완전합니다.",
+  "The pairing link contains invalid keys or code.": "페어링 링크에 잘못된 키 또는 코드가 포함되어 있습니다.",
+  "The custom host address is not a valid host:port or URL.": "사용자 지정 호스트 주소가 올바른 host:port 또는 URL이 아닙니다.",
+  "No direct network address found. Enter the remote host address (e.g. 192.168.1.10:19222).": "직접 연결할 네트워크 주소를 찾을 수 없습니다. 원격 호스트 주소를 입력하세요(예: 192.168.1.10:19222).",
+  "Confirm this 6-digit code in Codync on the remote computer, or run `codync-host access approve {code}` there.": "원격 컴퓨터의 Codync에서 이 6자리 코드를 확인하거나 그곳에서 `codync-host access approve {code}`를 실행하세요."
 }

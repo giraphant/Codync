@@ -2627,5 +2627,18 @@
   "Run without a local host, telemetry, auto-updates or cloud sign-in (takes effect on next launch).": "ローカルホスト・テレメトリ・自動更新・クラウドサインインなしで実行します（次回起動時に反映）。",
   "This launch is overridden by --client-only / --no-client-only on the command line.": "この起動はコマンドラインの --client-only / --no-client-only によって上書きされています。",
   "This launch is overridden by the CODYNC_CLIENT_ONLY environment variable.": "この起動は環境変数 CODYNC_CLIENT_ONLY によって上書きされています。",
-  "Voice keys are stored on each remote host rather than in client-only mode.": "音声キーは各リモートホストに保存されており、クライアント専用モードでは保持されません。"
+  "Voice keys are stored on each remote host rather than in client-only mode.": "音声キーは各リモートホストに保存されており、クライアント専用モードでは保持されません。",
+  "Pairing link or JSON": "ペアリングリンクまたは JSON",
+  "codync://pair?v=3&... or pair --json": "codync://pair?v=3&... または pair --json",
+  "Run `codync-host pair --json` on the remote computer and paste the full JSON output or `codync://pair` link.": "リモートコンピュータで `codync-host pair --json` を実行し、JSON 出力全体または `codync://pair` リンクを貼り付けてください。",
+  "That's a computer-to-computer network invite (codync-network:), not a device pairing link. Run `codync-host pair --json` on the remote computer and paste its output here.": "これはホスト間ネットワークの招待コード（codync-network:）であり、デバイスペアリングリンクではありません。リモートコンピュータで `codync-host pair --json` を実行し、出力をここに貼り付けてください。",
+  "Paste a pairing link or codync-host pair --json output from the remote computer.": "リモートコンピュータのペアリングリンクまたは codync-host pair --json の出力を貼り付けてください。",
+  "That doesn't look like a Codync pairing link or pair --json output.": "有効な Codync ペアリングリンクまたは pair --json の出力ではないようです。",
+  "Expected a codync://pair link.": "codync://pair リンクが必要です。",
+  "This pairing link version is not supported. Update Codync on the remote computer.": "このバージョンのペアリングリンクには対応していません。リモートコンピュータの Codync を更新してください。",
+  "The pairing link is incomplete.": "ペアリングリンクが不完全です。",
+  "The pairing link contains invalid keys or code.": "ペアリングリンクに無効なキーまたはコードが含まれています。",
+  "The custom host address is not a valid host:port or URL.": "カスタムホストアドレスが有効な host:port または URL ではありません。",
+  "No direct network address found. Enter the remote host address (e.g. 192.168.1.10:19222).": "直接接続できるネットワークアドレスが見つかりません。リモートホストのアドレスを入力してください（例: 192.168.1.10:19222）。",
+  "Confirm this 6-digit code in Codync on the remote computer, or run `codync-host access approve {code}` there.": "リモートコンピュータの Codync でこの 6 桁のコードを確認するか、そちらで `codync-host access approve {code}` を実行してください。"
 }
