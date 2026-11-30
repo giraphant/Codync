@@ -5,7 +5,7 @@ import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session, shell, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron'
 import type { HostSnapshot, TraySummary, WindowCommand } from '../shared/ipc'
-import { resolveClientOnly } from '../shared/client-mode'
+import { persistedClientOnly, resolveClientOnly } from '../shared/client-mode'
 import { chatWindowMinHeight, chatWindowMinWidth } from '../shared/chat-layout'
 import { devPort, HostController, prefs } from './host-controller'
 import { registerFileSaves } from './file-saves'
@@ -57,7 +57,9 @@ if (!app.isPackaged && process.env.CODYNC_REMOTE_DEBUG) {
   app.commandLine.appendSwitch('disable-dev-shm-usage')
 }
 
-const clientOnlyConfig = resolveClientOnly({ argv: process.argv, env: process.env, persisted: prefs.get('clientOnly') })
+declare const __CODYNC_DEFAULT_CLIENT_ONLY__: boolean | undefined
+const defaultClientOnly = typeof __CODYNC_DEFAULT_CLIENT_ONLY__ === 'boolean' ? __CODYNC_DEFAULT_CLIENT_ONLY__ : false
+const clientOnlyConfig = resolveClientOnly({ argv: process.argv, env: process.env, persisted: prefs.get('clientOnly'), defaultActive: defaultClientOnly })
 const clientOnly = clientOnlyConfig.active
 setAnalyticsClientOnly(clientOnly)
 
@@ -160,7 +162,7 @@ function registerIPC(tray: Tray, isAllowedLoopback?: (url: string) => boolean) {
   registerRemoteKeyboard()
   ipcMain.on('app:version', (e) => (e.returnValue = app.getVersion()))
   ipcMain.on('app:clientOnly', (e) => (e.returnValue = clientOnly))
-  ipcMain.handle('app:clientOnlyConfig', () => ({ ...clientOnlyConfig, persisted: prefs.get('clientOnly') === true }))
+  ipcMain.handle('app:clientOnlyConfig', () => ({ ...clientOnlyConfig, persisted: persistedClientOnly(prefs.get('clientOnly'), defaultClientOnly) }))
   ipcMain.handle('app:setClientOnly', (_e, on: boolean) => {
     prefs.set('clientOnly', on)
     return { ...clientOnlyConfig, persisted: on }
