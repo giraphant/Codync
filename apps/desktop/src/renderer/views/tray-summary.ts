@@ -197,6 +197,10 @@ export function useTraySummary(app: AppModel) {
   useEffect(() => {
     const timer = setTimeout(() => {
       const local = app.local
+      const stores = app.computers.map((c) => app.store(c.id)).filter((s): s is NonNullable<typeof s> => !!s)
+      const anyOnline = stores.some((s) => s.connection.kind === 'online')
+      const anyConnecting = stores.some((s) => s.connection.kind === 'connecting')
+      const idleStatus = local || anyOnline ? 'Connected' : anyConnecting ? 'Connecting…' : 'No computers connected'
       const roster = app.roster.filter((i) => !isGroup(i.bot))
       const status = app.approvals.length
         ? 'A device asks for access'
@@ -204,7 +208,7 @@ export function useTraySummary(app: AppModel) {
           ? 'A bot needs you'
           : app.working > 0
             ? `${app.working} bot${app.working === 1 ? '' : 's'} working`
-            : 'Connected'
+            : idleStatus
       const screen = local?.screen
       const summary: TraySummary = {
         status,

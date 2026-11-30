@@ -24,6 +24,7 @@ import { leavingRemovesText, withJoinRemoves } from '../../lib/account-copy'
 import { useJoinRemoves, useLeaveRemoves } from '../use-join-removes'
 import { cloudStatusLine } from '../../lib/relay-copy'
 import { CodyncCloudSection } from './CodyncCloudSection'
+import { DirectComputersSection } from './DirectComputersSection'
 import { CodyncVersionRow } from './CodyncVersionRow'
 import { NameDialog, type Naming } from '../NameDialog'
 import { useTr } from '../../lib/use-language'
@@ -36,7 +37,7 @@ import { VoiceChatSettingsView } from './VoiceChatSettingsView'
 
 /**
  * Computers this app manages (itself and SSH), with their account, relay and authorized devices;
- * SSH profiles; and the account's other computers.
+ * direct E2E connections; SSH profiles; and the account's other computers.
  */
 export function ComputersView() {
   const tr = useTr()
@@ -44,6 +45,7 @@ export function ComputersView() {
   const account = useAccount()
   const sshState = useSSH()
   const cloud = useModel(app.cloud)
+  const clientOnly = window.codync.clientOnly
   const [editing, setEditing] = useState<{ profile: SSHProfile; isNew: boolean } | null>(null)
   const [removing, setRemoving] = useState<CloudComputer | null>(null)
   const removingOlder = removing !== null && cloud.isOlderCopy(removing)
@@ -63,6 +65,8 @@ export function ComputersView() {
           <ManagedComputerCard key={store.computer.id} store={store} ssh={sshState.isSSH(store.computer.id)} />
         ))}
 
+        <DirectComputersSection />
+
         <div className="settings-ssh">
           <SectionHeader title="Over SSH">
             {sshState.config?.access === 'denied' ? (
@@ -81,21 +85,23 @@ export function ComputersView() {
           <SSHConfigSuggestions add={addSSH} />
         </div>
 
-        <CodyncCloudSection />
+        {clientOnly ? null : <CodyncCloudSection />}
 
-        <div>
-          <SectionHeader title="Other computers in your account">
-            {account.isSignedIn ? <IconButton title="Refresh" icon="arrow.clockwise" onClick={() => void cloud.refresh()} /> : null}
-          </SectionHeader>
-          {!account.isSignedIn ? (
-            <Text as="div" size="callout" tone="secondary">{tr(`Sign in to see the other computers in your account.`)}</Text>
-          ) : others.length === 0 ? (
-            <Text as="div" size="callout" tone="secondary">{tr(`No other computers in your account yet.`)}</Text>
-          ) : null}
-          {others.map((computer) => (
-            <AccountComputerRow key={computer.computerId} computer={computer} olderCopy={cloud.isOlderCopy(computer)} onRemove={() => setRemoving(computer)} />
-          ))}
-        </div>
+        {clientOnly ? null : (
+          <div>
+            <SectionHeader title="Other computers in your account">
+              {account.isSignedIn ? <IconButton title="Refresh" icon="arrow.clockwise" onClick={() => void cloud.refresh()} /> : null}
+            </SectionHeader>
+            {!account.isSignedIn ? (
+              <Text as="div" size="callout" tone="secondary">{tr(`Sign in to see the other computers in your account.`)}</Text>
+            ) : others.length === 0 ? (
+              <Text as="div" size="callout" tone="secondary">{tr(`No other computers in your account yet.`)}</Text>
+            ) : null}
+            {others.map((computer) => (
+              <AccountComputerRow key={computer.computerId} computer={computer} olderCopy={cloud.isOlderCopy(computer)} onRemove={() => setRemoving(computer)} />
+            ))}
+          </div>
+        )}
       </VStack>
 
       <Sheet open={editing !== null} onClose={() => setEditing(null)} width={460}>

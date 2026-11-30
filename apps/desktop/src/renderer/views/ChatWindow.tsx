@@ -68,6 +68,7 @@ import { useTraySummary } from './tray-summary'
 import { useIslandSummary } from './island-summary'
 import { useSSH, useSSHAttachments } from './settings/ssh-model'
 import { useCloudAttachments } from '../store/cloud-attachments'
+import { useDirect, useDirectAttachments } from '../store/direct-attachments'
 import './chat-window.css'
 import './sidebar-header.css'
 import { useTr } from '../lib/use-language'
@@ -89,15 +90,22 @@ function alertWorkflow(c: Extract<WindowCommand, { kind: 'openAlert' }>) {
 export function ChatWindow() {
   const tr = useTr()
   const app = useApp()
+  const clientOnly = window.codync.clientOnly
   const welcome = useWelcomeGate()
   const [accessSetup, setAccessSetup] = usePref(prefs.computerAccessSetup)
   const [showAccess, setShowAccess] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
   const [upToDate, setUpToDate] = useState(false)
+  const [browseClientOnly, setBrowseClientOnly] = useState(false)
   useSSHAttachments(app)
   useCloudAttachments(app)
+  useDirectAttachments(app)
   const ssh = useSSH()
-  const showsChat = shouldShowChat(app.host.state.kind, app.computers.length, ssh.state)
+  const direct = useDirect()
+  const welcomeShown = !clientOnly && welcome.shown
+  const needsAccess = !clientOnly && accessSetup === null
+  const hasAnyConnection = shouldShowChat(app.host.state.kind, app.computers.length, ssh.state, direct.state.computers.length)
+  const showsChat = hasAnyConnection || (clientOnly && browseClientOnly)
   const finishAccess = (ready: boolean, onboarding: boolean) => {
     setAccessSetup(ready ? 'ready' : 'later')
     analytics.track({ event: 'computer_access_finished', ready, onboarding })
@@ -108,11 +116,13 @@ export function ChatWindow() {
       window.codync.app.onCommand((c: WindowCommand) => {
         switch (c.kind) {
           case 'computerAccess':
-            return setShowAccess(true)
+            if (!clientOnly) setShowAccess(true)
+            return
           case 'confirmReset':
             return setConfirmReset(true)
           case 'upToDate':
-            return setUpToDate(true)
+            if (!clientOnly) setUpToDate(true)
+            return
           case 'reviewApprovals':
             return app.reviewApprovals()
           case 'setTextSize':
@@ -155,7 +165,7 @@ export function ChatWindow() {
           }
         }
       }),
-    [app],
+    [app, clientOnly],
   )
 
   const approval = app.currentApproval
@@ -163,19 +173,19 @@ export function ChatWindow() {
     <div className="chat-window">
       <Summaries />
       <RefreshIndicator />
-      {!welcome.shown ? (
-        accessSetup === null ? (
+      {!welcomeShown ? (
+        needsAccess ? (
           <AccessOnboarding onContinue={(ready) => finishAccess(ready, true)} onBack={welcome.back} />
         ) : showsChat ? (
-          <ChatSplitView />
+          <ChatSplitView initialPage={browseClientOnly && !hasAnyConnection ? 'computers' : undefined} />
         ) : (
-          <HostStateView />
+          <HostStateView onManageConnections={clientOnly ? () => setBrowseClientOnly(true) : undefined} />
         )
       ) : (
         <AccountWelcomeView onContinue={welcome.finish} />
       )}
-      {!welcome.shown && accessSetup !== null && showsChat ? null : <div className="window-drag drag" />}
-      <MainPrompts ready={!welcome.shown && accessSetup !== null} />
+      {!welcomeShown && !needsAccess && showsChat ? null : <div className="window-drag drag" />}
+      <MainPrompts ready={!welcomeShown && !needsAccess} />
       <Sheet open={showAccess} onClose={() => setShowAccess(false)} width={660} height={Math.min(820, window.innerHeight - 80)}>
         <ModalHeader icon="hand.raised" title={tr(`Computer access`)} />
         <ComputerAccessView onContinue={(ready) => { finishAccess(ready, false); setShowAccess(false) }} />
@@ -223,10 +233,11 @@ interface CreateTarget {
   computerId: string
 }
 
-function ChatSplitView() {
+function ChatSplitView({ initialPage }: { initialPage?: AppPage }) {
   const tr = useTr()
   const app = useApp()
   const ssh = useSSH()
+  const direct = useDirect()
   const connecting = ssh.state.profiles.some((p) => isSSHConnecting(ssh.status(p.id))) || [...app.stores.values()].some((s) => s.shownConnection.kind === 'connecting')
   const [listHidden, setListHidden] = usePref(prefs.listHidden)
   const [botsByComputer, setBotsByComputer] = usePref(prefs.botsByComputer)
@@ -247,7 +258,7 @@ function ChatSplitView() {
   const [editing, setEditing] = useState<EditTarget | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<BotTarget | null>(null)
   const [newSessionBot, setNewSessionBot] = useState<BotTarget | null>(null)
-  const [page, setPage] = useState<AppPage>('bots')
+  const [page, setPage] = useState<AppPage>(initialPage ?? 'bots')
   // The Settings entry's page. Computers, Network and Usage have entries of their own.
   const [settingsPage, setSettingsPage] = useState<SettingsPage>('general')
   const openVoiceSettings = useCallback(() => {
@@ -383,7 +394,7 @@ function ChatSplitView() {
         if (c.kind === 'search') setSearching(true)
         // Without a conversation in sight there is nothing to find in: ⌘F searches the bots instead.
         if (c.kind === 'find') page === 'bots' && app.selection ? find.open() : setSearching(true)
-        if (c.kind === 'networkSettings') setPage('network')
+        if (c.kind === 'networkSettings' && !window.codync.clientOnly) setPage('network')
         if (c.kind === 'toggleSidebar') setListHidden(!prefs.listHidden.get())
         // The window's own handler selects the bot; its chat is on the Bots page.
         if (c.kind === 'openBot') setPage('bots')
@@ -496,7 +507,7 @@ function ChatSplitView() {
         <ChatView key={refKey(selected)} botId={selected.botId} />
       </StoreContext.Provider>
     )
-  } else if (!onlineStores.length && ssh.state.profiles.length) {
+  } else if (!onlineStores.length && (ssh.state.profiles.length || direct.state.computers.length)) {
     detail = <StartupRecovery manage={() => setPage('computers')} />
   } else {
     detail = (

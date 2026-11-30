@@ -5,8 +5,9 @@ import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session, shell, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron'
 import type { HostSnapshot, TraySummary, WindowCommand } from '../shared/ipc'
+import { resolveClientOnly } from '../shared/client-mode'
 import { chatWindowMinHeight, chatWindowMinWidth } from '../shared/chat-layout'
-import { devPort, HostController } from './host-controller'
+import { devPort, HostController, prefs } from './host-controller'
 import { registerFileSaves } from './file-saves'
 import { keepArtifactsInFrame, registerArtifacts, registerArtifactScheme } from './artifacts'
 import { registerRemoteKeyboard } from './remote-keyboard'
@@ -23,6 +24,7 @@ import { registerScreenIPC, setScreenAgent } from './screen'
 import { registerCloud } from './cloud'
 import { registerCloudAccess } from './cloud-access'
 import { registerChannels } from './channel'
+import { closeAllDirect, registerDirect } from './direct'
 import { watchAttention } from './attention'
 import { registerSSH } from './ssh'
 import { registerSSHConfig } from './ssh-config'
@@ -31,7 +33,7 @@ import { Island } from './island'
 import { registerNotifications } from './notifications'
 import { registerErrorReports } from './error-reports'
 import { registerRendererRecovery } from './renderer-recovery'
-import { reportHostSetupFailure, track } from './analytics'
+import { reportHostSetupFailure, setAnalyticsClientOnly, track } from './analytics'
 import { launchAtLogin, openedAtLogin, setLaunchAtLogin, updateLoginItem } from './login-item'
 import { applyMenu } from './app-menu'
 import { activate, present, webPreferences } from './headless'
@@ -55,12 +57,16 @@ if (!app.isPackaged && process.env.CODYNC_REMOTE_DEBUG) {
   app.commandLine.appendSwitch('disable-dev-shm-usage')
 }
 
-const host = new HostController()
+const clientOnlyConfig = resolveClientOnly({ argv: process.argv, env: process.env, persisted: prefs.get('clientOnly') })
+const clientOnly = clientOnlyConfig.active
+setAnalyticsClientOnly(clientOnly)
+
+const host = new HostController({ clientOnly })
 const reportError = registerErrorReports(host)
 registerRendererRecovery(host)
-host.on('setupFailed', reportHostSetupFailure)
-const account = new AccountService()
-const updates = new Updates(host)
+if (!clientOnly) host.on('setupFailed', reportHostSetupFailure)
+const account = new AccountService({ clientOnly })
+const updates = new Updates(host, { clientOnly })
 let chat: BrowserWindow | null = null
 let pairing: BrowserWindow | null = null
 const quitLifecycle = new QuitLifecycle(app, autoUpdater)
@@ -144,8 +150,8 @@ export function send(command: WindowCommand, show = true) {
   window?.webContents.send('app:command', command)
 }
 
-function registerIPC(tray: Tray) {
-  registerHostProxy()
+function registerIPC(tray: Tray, isAllowedLoopback?: (url: string) => boolean) {
+  registerHostProxy(isAllowedLoopback ? { isAllowed: isAllowedLoopback } : undefined)
   ipcMain.on('app:hostPort', (e) => (e.returnValue = identity.port))
   ipcMain.on('app:name', (e) => (e.returnValue = app.getName()))
   ipcMain.on('app:scheme', (e) => (e.returnValue = identity.scheme))
@@ -153,6 +159,12 @@ function registerIPC(tray: Tray) {
   registerArtifacts()
   registerRemoteKeyboard()
   ipcMain.on('app:version', (e) => (e.returnValue = app.getVersion()))
+  ipcMain.on('app:clientOnly', (e) => (e.returnValue = clientOnly))
+  ipcMain.handle('app:clientOnlyConfig', () => ({ ...clientOnlyConfig, persisted: prefs.get('clientOnly') === true }))
+  ipcMain.handle('app:setClientOnly', (_e, on: boolean) => {
+    prefs.set('clientOnly', on)
+    return { ...clientOnlyConfig, persisted: on }
+  })
   ipcMain.on('app:computerName', (e) => (e.returnValue = computerName()))
   ipcMain.on('app:openedAtLogin', (e) => (e.returnValue = openedAtLogin()))
   // `reset` is answered once per start, so a reload or another window doesn't bring the welcome flow back mid-session.
@@ -199,19 +211,27 @@ function registerIPC(tray: Tray) {
   ipcMain.handle('app:launchAtLogin', () => launchAtLogin())
   ipcMain.handle('app:setLaunchAtLogin', (_e, on: boolean) => setLaunchAtLogin(on))
   ipcMain.handle('app:resetAllData', async () => {
-    // Tell paired devices first: connected ones see "No access" at once, and the account drops
-    // this computer instead of keeping an unreachable older copy of it.
-    await host.call('unclaim', {}, 30_000).catch(() => {})
-    const devices = await host.call<{ devices: { key: string }[] }>('devices').catch(() => ({ devices: [] }))
-    for (const device of devices.devices) await host.call('revokeDevice', { key: device.key }).catch(() => {})
-    await account.signOutAll()
-    if (!(await host.uninstall())) throw new Error('The host could not be safely uninstalled. Data was preserved.')
-    // Codync Screen is a login item of its own, which deleting the data leaves behind.
-    setScreenAgent(false)
     const { rm } = await import('node:fs/promises')
-    const { dataDir } = await import('./host-controller')
-    await rm(dataDir, { recursive: true, force: true })
+    const preserveClientOnly = clientOnly && (clientOnlyConfig.source === 'pref' || prefs.get('clientOnly') === true)
+    if (!clientOnly) {
+      // Tell paired devices first: connected ones see "No access" at once, and the account drops
+      // this computer instead of keeping an unreachable older copy of it.
+      await host.call('unclaim', {}, 30_000).catch(() => {})
+      const devices = await host.call<{ devices: { key: string }[] }>('devices').catch(() => ({ devices: [] }))
+      for (const device of devices.devices) await host.call('revokeDevice', { key: device.key }).catch(() => {})
+      await account.signOutAll()
+      if (!(await host.uninstall())) throw new Error('The host could not be safely uninstalled. Data was preserved.')
+      // Codync Screen is a login item of its own, which deleting the data leaves behind.
+      setScreenAgent(false)
+      const { dataDir } = await import('./host-controller')
+      await rm(dataDir, { recursive: true, force: true })
+    }
+    closeAllDirect()
     await rm(app.getPath('userData'), { recursive: true, force: true })
+    if (preserveClientOnly) {
+      // Keep client-only mode across reset so the relaunched app never installs a local host or calls cloud/updater.
+      prefs.set('clientOnly', true)
+    }
     app.relaunch()
     quitLifecycle.beginQuit()
     app.exit(0)
@@ -224,7 +244,7 @@ function openDialog(e: IpcMainInvokeEvent, options: OpenDialogOptions) {
   return window ? dialog.showOpenDialog(window, options) : dialog.showOpenDialog(options)
 }
 
-if (yieldsToInstall()) {
+if (yieldsToInstall(clientOnly)) {
   app.exit(0)
 } else if (!app.requestSingleInstanceLock()) {
   if (!app.isPackaged) console.error(`${app.getName()} is already running. Quit it first, or run another copy beside it: npm run dev -- --name <name>`)
@@ -241,6 +261,7 @@ if (yieldsToInstall()) {
   app.on('window-all-closed', () => {
     // A menu bar app: it keeps running with no window.
   })
+  app.on('before-quit', () => closeAllDirect())
   void app.whenReady().then(() => {
     registerAppearance()
     // Packaged builds take the icon from the bundle (resources/AppIcon.icon); a development run
@@ -252,18 +273,30 @@ if (yieldsToInstall()) {
     const tray = new Tray({ openChat, openPairing, send, host, updates, island })
     updates.on('change', () => tray.hostChanged())
     updates.on('upToDate', () => send({ kind: 'upToDate' }))
-    registerIPC(tray)
+    let sshOrigins = (): Set<string> => new Set()
+    const isAllowedLoopback = clientOnly
+      ? (url: string) => {
+          try {
+            return sshOrigins().has(new URL(url).origin)
+          } catch {
+            return false
+          }
+        }
+      : undefined
+    registerIPC(tray, isAllowedLoopback)
     island.register()
     registerNotifications(send, reportError)
     // Voice input goes to the island while it's on, else to the chat window's composer.
     new VoiceShortcutKeys((key) => (island.enabled ? island.voiceKey(key) : send({ kind: 'voiceKey', key }, key === 'double'))).register()
     registerAuthIPC()
     registerSpeech()
-    registerScreenIPC()
-    registerCloud(account)
-    registerCloudAccess(account)
+    registerScreenIPC({ clientOnly })
+    registerCloud(account, { clientOnly })
+    registerCloudAccess(account, { clientOnly })
     registerChannels(account)
-    registerSSH(() => BrowserWindow.getAllWindows(), () => track(host, { event: 'ssh_step_after_disconnect' }))
+    registerDirect(() => BrowserWindow.getAllWindows(), computerName)
+    const ssh = registerSSH(() => BrowserWindow.getAllWindows(), () => track(host, { event: 'ssh_step_after_disconnect' }))
+    sshOrigins = ssh.allowedOrigins
     registerSSHConfig()
     // Calls use the microphone (realtime voice); nothing else asks for permissions.
     session.defaultSession.setPermissionRequestHandler((_wc, permission, done) => done(permission === 'media' || permission === 'clipboard-sanitized-write'))

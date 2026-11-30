@@ -9,7 +9,9 @@ import { WhatsNewSheet } from './WhatsNewSheet'
 /** What may come up over the chat window once it's `ready` (past the welcome and setup). */
 export function MainPrompts({ ready }: { ready: boolean }) {
   // Decided here, mounted from the start: at mount, before the welcome can finish.
-  const whatsNew = useWhatsNew(ready)
+  const clientOnly = window.codync.clientOnly
+  const whatsNew = useWhatsNew(ready && !clientOnly)
+  if (clientOnly) return null
   return (
     <>
       {ready ? <><StarPrompt /><KofiPrompt held={whatsNew.open} /><MoveComputerPrompt /><JoinAccountPrompt /><DeleteAccountPrompt /></> : null}

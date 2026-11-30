@@ -89,7 +89,8 @@ export class Tray {
     const state = host.state
     const items: Electron.MenuItemConstructorOptions[] = []
     const status =
-      state.kind === 'missingBinary' ? 'Host not found'
+      state.kind === 'disabled' ? (s?.status ?? 'Client-only mode')
+      : state.kind === 'missingBinary' ? 'Host not found'
       : state.kind === 'notInstalled' ? 'Host not installed'
       : state.kind === 'starting' ? 'Connecting…'
       : state.kind === 'failed' ? 'Host problem'
@@ -121,6 +122,7 @@ export class Tray {
         items.push({ label: this.tr('Restart host'), icon: this.symbol('arrow.clockwise.circle'), click: () => host.restart() })
         items.push({ label: this.tr('Open log'), icon: this.symbol('list.bullet.rectangle'), click: () => void shell.openPath(host.logPath) })
         break
+      case 'disabled':
       case 'running':
         if (s?.approval) {
           items.push({ label: this.tr('Review access request from {name}…').replaceAll('{name}', s.approval), icon: this.symbol('person.crop.circle.badge.checkmark'), click: () => send({ kind: 'reviewApprovals' }) })
@@ -217,6 +219,17 @@ export class Tray {
     const s = this.summary
     const style = s?.usageIconStyle ?? 'character'
     const size = s?.textSize ?? 12
+    const hostAndUpdateItems: Electron.MenuItemConstructorOptions[] = host.clientOnly
+      ? []
+      : [
+          { type: 'separator' },
+          { label: this.tr('Updates'), submenu: this.updatesMenu() },
+          { type: 'separator' },
+          { label: this.tr('Restart host'), click: () => host.restart() },
+          { label: this.tr('Open log'), click: () => void shell.openPath(host.logPath) },
+          { type: 'separator' },
+          { label: this.tr('Uninstall host service'), click: () => void host.uninstall() },
+        ]
     return [
       {
         label: this.tr('Usage icons'),
@@ -245,13 +258,7 @@ export class Tray {
       },
       ...(process.platform === 'darwin' ? [{ label: this.tr('Show in Dock'), type: 'checkbox' as const, checked: showInDock(), click: () => { setShowInDock(!showInDock()); this.rebuild() } }] : []),
       ...(islandSupported ? [{ label: this.tr(islandLabel(process.platform)), type: 'checkbox' as const, checked: island.enabled, click: () => island.setEnabled(!island.enabled) }] : []),
-      { type: 'separator' },
-      { label: this.tr('Updates'), submenu: this.updatesMenu() },
-      { type: 'separator' },
-      { label: this.tr('Restart host'), click: () => host.restart() },
-      { label: this.tr('Open log'), click: () => void shell.openPath(host.logPath) },
-      { type: 'separator' },
-      { label: this.tr('Uninstall host service'), click: () => void host.uninstall() },
+      ...hostAndUpdateItems,
       { type: 'separator' },
       { label: this.tr('Reset all data…'), click: () => send({ kind: 'confirmReset' }) },
     ]

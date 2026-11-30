@@ -98,3 +98,11 @@ test('retrying and failed details translate the phrase, fill its values and keep
   const failed: SSHStatus = { kind: 'failed', message: sshMessage('The host key of {name} changed.', { name: 'mini' }) }
   assert.equal(sshStatusDetail(failed, false, tr), 'mini 的主機金鑰已變更。')
 })
+
+test('client-only disabled host stays on HostStateView until a remote computer is configured', () => {
+  const emptySsh: SSHState = { profiles: [], status: {}, attachments: [], needsLinger: [] }
+  assert.equal(showsChat('disabled', 0, emptySsh, 0), false)
+  assert.equal(showsChat('disabled', 0, emptySsh, 1), true)
+  assert.equal(showsChat('disabled', 1, emptySsh, 0), true)
+  assert.equal(showsChat('disabled', 0, state(), 0), true)
+})

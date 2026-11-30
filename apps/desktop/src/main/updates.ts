@@ -10,7 +10,8 @@ import { isMainEnvironment } from './account'
 import { identity } from './environment'
 import { prefs, type HostController } from './host-controller'
 
-const { autoUpdater } = electronUpdater
+// Read lazily so client-only mode never constructs the platform updater or registers native updater listeners.
+const getAutoUpdater = () => electronUpdater.autoUpdater
 
 /**
  * The app's own updates (electron-updater, GitHub releases; packaged `main` builds only, so a
@@ -32,7 +33,8 @@ const REQUEST_WAIT = 10 * 60_000
  * launched during an install quits at once and opens the app again once the installer stops:
  * the new release after an install, this one after a failed attempt.
  */
-export function yieldsToInstall(): boolean {
+export function yieldsToInstall(clientOnly = false): boolean {
+  if (clientOnly) return false
   const pending = prefs.get('updateInstalling') as { version: string; at: number } | undefined
   if (!pending) return false
   const installing = pending.version !== app.getVersion() && Date.now() - pending.at < 120_000 && shipItRunning()
@@ -48,19 +50,8 @@ function reopenAfterInstall() {
 }
 
 export class Updates extends EventEmitter<{ change: []; upToDate: []; setAutoCheck: [on: boolean]; setAutoDownload: [on: boolean] }> {
-  state: UpdateState = {
-    supported: enabled,
-    checking: false,
-    availableVersion: null,
-    downloadPercent: null,
-    staged: false,
-    installing: false,
-    autoCheck: prefs.get('updatesAutoCheck') !== false,
-    // On unless turned off: installs still wait until Codync is idle.
-    autoDownload: prefs.get('updatesAutoDownload') !== false,
-    lastCheck: (prefs.get('updatesLastCheck') as number | undefined) ?? null,
-    error: null,
-  }
+  private readonly clientOnly: boolean
+  state: UpdateState
   private userInitiated = false
   /** The person chose Update: restart into the release as soon as it's downloaded. */
   private installWhenDownloaded = false
@@ -73,8 +64,22 @@ export class Updates extends EventEmitter<{ change: []; upToDate: []; setAutoChe
   private prepared = false
   private updateGeneration = 0
 
-  constructor(private host: HostController) {
+  constructor(private host: HostController, options: { clientOnly?: boolean } = {}) {
     super()
+    this.clientOnly = options.clientOnly === true || host.clientOnly
+    this.state = {
+      supported: !this.clientOnly && enabled,
+      checking: false,
+      availableVersion: null,
+      downloadPercent: null,
+      staged: false,
+      installing: false,
+      autoCheck: this.clientOnly ? false : prefs.get('updatesAutoCheck') !== false,
+      // On unless turned off: installs still wait until Codync is idle.
+      autoDownload: this.clientOnly ? false : prefs.get('updatesAutoDownload') !== false,
+      lastCheck: this.clientOnly ? null : ((prefs.get('updatesLastCheck') as number | undefined) ?? null),
+      error: null,
+    }
   }
 
   register(windows: () => BrowserWindow[]) {
@@ -88,6 +93,7 @@ export class Updates extends EventEmitter<{ change: []; upToDate: []; setAutoChe
     this.on('change', () => {
       for (const w of windows()) w.webContents.send('updates:change', this.state)
     })
+    if (this.clientOnly) return
     removeStuckShipIt()
     if (!enabled) return
     // macOS relaunches the updated app from the background, behind the app in front, and ignores
@@ -98,6 +104,7 @@ export class Updates extends EventEmitter<{ change: []; upToDate: []; setAutoChe
     }
 
     this.host.on('updateRequested', () => this.installRequested())
+    const autoUpdater = getAutoUpdater()
     autoUpdater.autoDownload = false
     autoUpdater.autoInstallOnAppQuit = true
     autoUpdater.on('checking-for-update', () => this.set({ checking: true, error: null }))
@@ -134,11 +141,13 @@ export class Updates extends EventEmitter<{ change: []; upToDate: []; setAutoChe
   }
 
   setAutoCheck(on: boolean) {
+    if (this.clientOnly) return
     prefs.set('updatesAutoCheck', on)
     this.set({ autoCheck: on })
   }
 
   setAutoDownload(on: boolean) {
+    if (this.clientOnly) return
     prefs.set('updatesAutoDownload', on)
     this.set({ autoDownload: on })
   }
@@ -182,25 +191,25 @@ export class Updates extends EventEmitter<{ change: []; upToDate: []; setAutoChe
 
   /** Checks daily; the minute of slack keeps the hourly timer from skipping a day. */
   private scheduled() {
-    if (!this.state.autoCheck || this.state.checking || this.state.staged) return
+    if (this.clientOnly || !this.state.autoCheck || this.state.checking || this.state.staged) return
     if (this.state.lastCheck && Date.now() - this.state.lastCheck < 24 * 3600_000 - 60_000) return
     this.userInitiated = false
-    void autoUpdater.checkForUpdates().catch(() => {})
+    void getAutoUpdater().checkForUpdates().catch(() => {})
   }
 
   /** Checks, downloads, or once a release is staged, restarts into it. */
   check() {
-    if (!enabled) return
+    if (this.clientOnly || !enabled) return
     if (this.state.staged) return void this.install(true)
     if (this.state.downloadPercent !== null) return
     this.userInitiated = true
     this.set({ error: null })
-    void autoUpdater.checkForUpdates().catch(() => {})
+    void getAutoUpdater().checkForUpdates().catch(() => {})
   }
 
   /** The sidebar's Update badge: restarts into the available release, downloading it first. */
   installNow() {
-    if (!enabled || !this.state.availableVersion) return
+    if (this.clientOnly || !enabled || !this.state.availableVersion) return
     if (this.state.staged) return void this.install(true)
     this.installWhenDownloaded = true
     this.check()
@@ -208,10 +217,11 @@ export class Updates extends EventEmitter<{ change: []; upToDate: []; setAutoChe
 
   /** Another device asked this computer to update: download the release and restart into it in the background. */
   private installRequested() {
+    if (this.clientOnly) return
     this.requestedUntil = Date.now() + REQUEST_WAIT
     if (this.state.staged) return this.installWhenIdle()
     if (this.state.checking || this.state.downloadPercent !== null) return
-    void autoUpdater.checkForUpdates().catch(() => {})
+    void getAutoUpdater().checkForUpdates().catch(() => {})
   }
 
   private get requested() {
@@ -226,7 +236,7 @@ export class Updates extends EventEmitter<{ change: []; upToDate: []; setAutoChe
     this.checked({ availableVersion: info.version })
     if (this.userInitiated || this.state.autoDownload || this.requested) {
       this.set({ downloadPercent: 0 })
-      void autoUpdater.downloadUpdate().catch(() => {})
+      void getAutoUpdater().downloadUpdate().catch(() => {})
     }
   }
 
@@ -277,7 +287,7 @@ export class Updates extends EventEmitter<{ change: []; upToDate: []; setAutoChe
     try {
       if (!(await this.prepare())) return this.set({ installing: false })
       if (inFront) prefs.set('updateRelaunchInFront', true)
-      autoUpdater.quitAndInstall(true, true)
+      getAutoUpdater().quitAndInstall(true, true)
     } catch (error) {
       this.failed(error)
     }

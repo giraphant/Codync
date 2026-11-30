@@ -14,6 +14,7 @@ import type { CloudComputer } from './cloud'
  */
 export function useCloudAttachments(app: AppModel) {
   useEffect(() => {
+    if (window.codync.clientOnly) return
     const attached = new Map<string, BotStore>()
     const asked = new Set<string>()
     let attended = false

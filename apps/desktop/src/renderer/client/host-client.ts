@@ -106,6 +106,25 @@ export class ChannelTransport implements HostTransport {
   }
 }
 
+/** A remote computer paired directly over LAN or Tailscale (`main/direct.ts`), without SSH or a Codync account. */
+export class DirectChannelTransport implements HostTransport {
+  readonly route = 'direct'
+
+  constructor(readonly computerId: string) {}
+
+  async call(method: string, body: unknown, timeoutMs: number) {
+    try {
+      return await window.codync.direct.call(this.computerId, method, body, timeoutMs)
+    } catch (e) {
+      throw channelError(e as CallError)
+    }
+  }
+
+  stream(path: string, onData: (line: string) => void, onEnd: (error: HostError | null) => void) {
+    return window.codync.direct.stream(this.computerId, path, onData, (error) => onEnd(error ? channelError(error) : null))
+  }
+}
+
 const channelError = (e: CallError) => new HostError(e.status ?? 0, e.message, e.presence ?? null)
 
 export type HostEvent =

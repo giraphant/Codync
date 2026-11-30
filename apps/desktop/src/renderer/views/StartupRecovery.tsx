@@ -1,9 +1,13 @@
 import { isSSHConnecting } from '@shared/ssh-startup'
-import { Button, Spinner } from '../components/Controls'
+import { Button, IconButton, Spinner } from '../components/Controls'
 import { Icon } from '../components/Icon'
+import { VStack } from '../components/Stack'
 import { Text } from '../components/Text'
 import { useApp } from '../store/context'
+import { useDirect } from '../store/direct-attachments'
+import { ComputerBadge } from './ComputerBadge'
 import { HostStateView } from './HostStateView'
+import { statusText } from './settings/parts'
 import { SSHRow } from './settings/SSHRow'
 import { useSSH } from './settings/ssh-model'
 import './startup-recovery.css'
@@ -15,7 +19,10 @@ export function StartupRecovery({ manage }: { manage: () => void }) {
   const tr = useTr()
   const app = useApp()
   const ssh = useSSH()
-  const connecting = ssh.state.profiles.some((p) => isSSHConnecting(ssh.status(p.id)))
+  const direct = useDirect()
+  const connecting =
+    ssh.state.profiles.some((p) => isSSHConnecting(ssh.status(p.id))) ||
+    [...app.stores.values()].some((s) => s.shownConnection.kind === 'connecting')
   return (
     <div className="startup-recovery">
       <div className="detail-drag drag" />
@@ -26,12 +33,35 @@ export function StartupRecovery({ manage }: { manage: () => void }) {
         </div>
         <Text as="div" tone="secondary">{tr(`Your bots will appear once a computer is connected.`)}</Text>
         <div className="startup-recovery-profiles">
+          {direct.state.computers.map((c) => {
+            const store = app.store(c.id)
+            const status = store ? statusText(store) : 'Connecting…'
+            return (
+              <div key={c.id} className="settings-card settings-appear">
+                <div className="settings-row">
+                  <ComputerBadge computer={{ id: c.id, name: c.name, signKey: c.signKey, urls: c.urls, device: c.device ?? null }} size={22} />
+                  <VStack grow className="settings-stack">
+                    <Text size="callout" weight="medium">{store?.hostName ?? c.name}</Text>
+                    <Text size="caption" tone="secondary">{`${tr('Direct E2E')} · ${tr(status)}`}</Text>
+                  </VStack>
+                  <IconButton
+                    title="Reconnect"
+                    icon="arrow.clockwise"
+                    onClick={() => {
+                      direct.reconnect(c.id)
+                      store?.restartStream()
+                    }}
+                  />
+                </div>
+              </div>
+            )
+          })}
           {ssh.state.profiles.map((p) => (
             <SSHRow key={p.id} profile={p} status={ssh.status(p.id)} attached={ssh.state.attachments.some((a) => a.profileId === p.id)} edit={manage} />
           ))}
         </div>
         <Button kind="secondary" onClick={manage}>Manage computers</Button>
-        {app.host.state.kind !== 'running' ? <HostStateView compact /> : null}
+        {app.host.state.kind !== 'running' && app.host.state.kind !== 'disabled' ? <HostStateView compact /> : null}
       </div>
     </div>
   )

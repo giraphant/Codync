@@ -126,6 +126,11 @@ export async function cloudRequest(account: AccountService, method: string, path
   return cloudCall(base, token, method, path, body, signed ? user.userId : null)
 }
 
-export function registerCloud(account: AccountService) {
-  ipcMain.handle('cloud:request', (_e, method: string, path: string, body: unknown, signed: boolean) => cloudRequest(account, method, path, body, signed))
+export function registerCloud(account: AccountService, options: { clientOnly?: boolean } = {}) {
+  ipcMain.handle('cloud:request', (_e, method: string, path: string, body: unknown, signed: boolean) => {
+    if (options.clientOnly) {
+      return { ok: false, error: { status: 0, code: 'disabled', message: 'Cloud is disabled in client-only mode.' } } satisfies CloudResult
+    }
+    return cloudRequest(account, method, path, body, signed)
+  })
 }

@@ -22,6 +22,7 @@ import { deleteTestAccount, deleteUser, listUsers, mintTicket } from './dev-acco
 import { pruneOrphanAccounts, pruneSandboxes } from './prune.mjs'
 import { changesCloud, sandboxCloud } from './local-cloud.mjs'
 import { SANDBOX_PREFIX, sandboxCloudMode, sandboxName, sandboxPorts, sandboxSimulator } from '../src/shared/dev-sandbox.ts'
+import { resolveClientOnly } from '../src/shared/client-mode.ts'
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const root = resolve(desktop, '../..')
@@ -29,9 +30,11 @@ const windows = process.platform === 'win32'
 const { values: flags } = parseArgs({
   options: {
     shared: { type: 'boolean' }, sandbox: { type: 'boolean' }, name: { type: 'string' },
+    'client-only': { type: 'boolean' },
     cloud: { type: 'boolean' }, 'local-cloud': { type: 'boolean' }, onboarding: { type: 'boolean' }, cdp: { type: 'boolean' }, headed: { type: 'boolean' }, list: { type: 'boolean' }, prune: { type: 'boolean' },
   },
 })
+const clientOnly = resolveClientOnly({ argv: flags['client-only'] ? ['--client-only'] : [], env: process.env }).clientOnly
 
 /** The environment for the host and the app: the Clerk secret key stays in this script, since the host hands its environment to every agent it runs. */
 function childEnv() {
@@ -157,13 +160,39 @@ async function sandbox() {
   const recordFile = join(home, 'sandbox.json')
   const record = existsSync(recordFile) ? JSON.parse(readFileSync(recordFile, 'utf8')) : null
   if (record && resolve(record.worktree) !== root) fail(`The sandbox ${name} belongs to ${record.worktree}. Pick another one: npm run dev -- --name <name>`)
+  const headless = Boolean(flags.cdp) && !flags.headed
+
+  if (clientOnly) {
+    mkdirSync(home, { recursive: true })
+    const port = record?.port ?? 19300
+    const cdp = flags.cdp ? port + 10000 : null
+    console.log(`\nCodync Dev (${name}): pure client-only mode (no local host, no cloud/Clerk, data in ${home})`)
+    if (cdp) console.log(`  DevTools protocol          127.0.0.1:${cdp}`)
+    console.log('')
+    const appEnv = {
+      ...childEnv(),
+      CODYNC_HOME: home,
+      CODYNC_CLIENT_ONLY: '1',
+      ...(cdp ? { CODYNC_REMOTE_DEBUG: String(cdp) } : {}),
+      ...(headless ? { CODYNC_HEADLESS: '1' } : {}),
+      CODYNC_DEV_ONBOARDING: flags.onboarding ? 'reset' : 'skip',
+    }
+    const { child, stop } = startApp(appEnv)
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => { stop(); process.exit(130) })
+    child.on('error', (e) => fail(`Couldn't start electron-vite: ${e.message}`))
+    child.on('exit', (code) => {
+      stop()
+      process.exitCode = code ?? 0
+    })
+    return
+  }
+
   const port = record?.port ?? (await firstFreePort())
   if (!(await isFree(port))) {
     fail(`Port ${port} of the sandbox ${name} is in use: another npm run dev runs this sandbox, or an earlier run left its host running. Stop that process, or run another sandbox with --name <name>.`)
   }
   mkdirSync(home, { recursive: true })
   // Written at every start: `headless` tells the e2e specs whether this run keeps its windows off the screen.
-  const headless = Boolean(flags.cdp) && !flags.headed
   writeFileSync(recordFile, `${JSON.stringify({ worktree: root, port, headless }, null, 2)}\n`)
 
   const host = buildHost()
@@ -253,7 +282,8 @@ if (flags.list || flags.prune) {
   } else if (flags['local-cloud']) {
     fail('--local-cloud runs in a sandbox: add --sandbox, or leave out --shared.')
   } else {
-    const { child, stop } = startApp()
+    const appEnv = clientOnly ? { ...childEnv(), CODYNC_CLIENT_ONLY: '1' } : process.env
+    const { child, stop } = startApp(appEnv)
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, stop)
     child.on('error', (e) => fail(`Couldn't start electron-vite: ${e.message}`))
     child.on('exit', (code) => {

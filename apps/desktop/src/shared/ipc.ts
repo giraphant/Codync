@@ -1,4 +1,6 @@
 import type { SignInFailure, SignInProvider } from './analytics'
+import type { ClientOnlyResolution } from './client-mode'
+import type { DirectBridge } from './direct'
 import type { SharedFile } from './models'
 import type { SSHBridge } from './ssh'
 import type { ScreenAgentState } from './computer-access'
@@ -12,6 +14,7 @@ import type { Appearance } from './appearance'
 // and the renderer (stores and UI). Exposed as `window.codync` by the preload script.
 
 export type HostState =
+  | { kind: 'disabled' }
   | { kind: 'missingBinary' }
   | { kind: 'notInstalled' }
   | { kind: 'starting' }
@@ -202,6 +205,8 @@ export interface CodyncBridge {
   appScheme: string
   hostPort: number
   appVersion: string
+  /** Pure remote client mode: no local host, no telemetry, no auto-updates, no cloud sign-in. */
+  clientOnly: boolean
   /** The computer's name ("Kevin's MacBook Pro"). */
   computerName: string
   /** This launch was started by the login item (Open at login). */
@@ -226,6 +231,8 @@ export interface CodyncBridge {
     /** Each presence the relay tells an open channel, as it comes. */
     onPresence(cb: (p: { computerId: string; presence: RelayPresence }) => void): () => void
   }
+  /** Paired remote hosts over direct E2E WebSocket `/channel?v=1` (no SSH, no cloud account). */
+  direct: DirectBridge
   account: {
     state(): Promise<AccountState>
     onChange(cb: (s: AccountState) => void): () => void
@@ -351,5 +358,9 @@ export interface CodyncBridge {
     screenAgentState(): Promise<ScreenAgentState>
     setScreenAgent(on: boolean): Promise<{ needsApproval: boolean }>
     syncScreenAgent(enabled: boolean): Promise<{ needsApproval: boolean }>
+    /** Client-only mode status, persisted flag, and override source (CLI/env/pref). */
+    clientOnlyConfig(): Promise<ClientOnlyResolution>
+    /** Persists client-only preference to host-prefs.json (takes effect on next launch). */
+    setClientOnly(on: boolean): Promise<ClientOnlyResolution>
   }
 }

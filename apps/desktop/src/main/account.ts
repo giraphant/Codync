@@ -97,19 +97,28 @@ class ClerkError extends Error {
 }
 
 export class AccountService extends EventEmitter {
+  private readonly clientOnly: boolean
   private signInAttempt = 0
-  private config = loadConfig()
-  private base = this.config.clerkPublishableKey ? frontendAPI(this.config.clerkPublishableKey) : null
+  private config: Config
+  private base: string | null
   private deviceToken: string | null = null
   private client: ClerkClient | null = null
   private cachedToken: { sessionId: string; jwt: string; until: number } | null = null
-  state: AccountState = {
-    ready: !this.base,
-    configured: !!this.base && !!this.config.cloudURL,
-    busy: false,
-    error: null,
-    user: null,
-    cloudURL: this.config.cloudURL,
+  state: AccountState
+
+  constructor(options: { clientOnly?: boolean } = {}) {
+    super()
+    this.clientOnly = options.clientOnly === true
+    this.config = this.clientOnly ? { clerkPublishableKey: null, cloudURL: null } : loadConfig()
+    this.base = this.config.clerkPublishableKey ? frontendAPI(this.config.clerkPublishableKey) : null
+    this.state = {
+      ready: !this.base,
+      configured: !!this.base && !!this.config.cloudURL,
+      busy: false,
+      error: null,
+      user: null,
+      cloudURL: this.config.cloudURL,
+    }
   }
 
   private get storePath() {
@@ -125,7 +134,7 @@ export class AccountService extends EventEmitter {
     this.on('change', () => {
       for (const w of windows()) w.webContents.send('account:change', this.state)
     })
-    void this.restore()
+    if (!this.clientOnly) void this.restore()
   }
 
   private set(change: Partial<AccountState>) {
@@ -269,6 +278,10 @@ export class AccountService extends EventEmitter {
   /** Why it ended without an account (`sign_in_failed`); null once signed in. */
   async signIn(provider: SignInProvider, window: BrowserWindow | null = null): Promise<SignInFailure | null> {
     if (this.state.busy) return null
+    if (this.clientOnly) {
+      this.set({ error: 'Account sign-in is disabled in client-only mode.' })
+      return 'error'
+    }
     if (!this.base) {
       this.set({ error: "Sign-in setup isn't finished yet. You can continue using local pairing." })
       return 'error'

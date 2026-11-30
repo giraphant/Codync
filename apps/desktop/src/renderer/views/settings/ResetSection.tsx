@@ -33,12 +33,27 @@ function ConfirmTwice({ open, ask, final, run, onClose }: { open: boolean; ask: 
 /** Erases Codync on this computer (the main process's `resetAllData`), from Settings or the menu bar's Reset all data…. */
 export function ResetAllDataDialogs({ open, onClose }: { open: boolean; onClose: () => void }) {
   const tr = useTr()
+  const clientOnly = window.codync.clientOnly
   return (
     <ConfirmTwice
       open={open}
       onClose={onClose}
-      ask={{ title: tr('Reset all data?'), message: tr("Signs out every account and deletes this computer's bots, conversations, keys and settings. Codync then starts over from the welcome screen."), button: 'Reset everything' }}
-      final={{ title: tr("Delete all of Codync's data for good?"), message: tr("This can't be undone."), button: 'Delete everything' }}
+      ask={clientOnly
+        ? {
+            title: tr('Reset client data?'),
+            message: tr('Clears this client’s preferences, device key, and paired computer list. Remote computers and any local ~/.codync host data stay untouched.'),
+            button: 'Reset client data',
+          }
+        : {
+            title: tr('Reset all data?'),
+            message: tr("Signs out every account and deletes this computer's bots, conversations, keys and settings. Codync then starts over from the welcome screen."),
+            button: 'Reset everything',
+          }}
+      final={{
+        title: tr(clientOnly ? 'Delete client data for good?' : "Delete all of Codync's data for good?"),
+        message: tr("This can't be undone."),
+        button: clientOnly ? 'Delete client data' : 'Delete everything',
+      }}
       run={() => void window.codync.app.resetAllData()}
     />
   )

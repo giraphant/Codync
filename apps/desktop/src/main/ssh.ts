@@ -423,4 +423,15 @@ export function registerSSH(getWindows: () => BrowserWindow[], reportStale: () =
   // ssh children outlive the app unless stopped.
   app.on('will-quit', () => ssh.disconnectAll())
   void ssh.connectAll()
+  return {
+    allowedOrigins: () => {
+      const origins = new Set<string>()
+      for (const a of ssh.state.attachments) {
+        try {
+          origins.add(new URL(a.baseURL).origin)
+        } catch {}
+      }
+      return origins
+    },
+  }
 }

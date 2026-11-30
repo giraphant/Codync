@@ -46,6 +46,11 @@ async function requestAccess(account: AccountService, computerId: string): Promi
   return { ok: true, value: { status: 'expired' } }
 }
 
-export function registerCloudAccess(account: AccountService) {
-  ipcMain.handle('cloud:requestAccess', (_e, computerId: string) => requestAccess(account, computerId))
+export function registerCloudAccess(account: AccountService, options: { clientOnly?: boolean } = {}) {
+  ipcMain.handle('cloud:requestAccess', (_e, computerId: string) => {
+    if (options.clientOnly) {
+      return { ok: false, error: { status: 0, code: 'disabled', message: 'Cloud is disabled in client-only mode.' } }
+    }
+    return requestAccess(account, computerId)
+  })
 }

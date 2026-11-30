@@ -36,12 +36,18 @@ export function useIslandSummary(app: AppModel) {
 
 function islandSummary(app: AppModel): IslandSummary {
   const many = app.computers.length > 1
+  const usageSource =
+    app.local ??
+    app.computers
+      .map((c) => app.store(c.id))
+      .find((s) => s && s.connection.kind === 'online' && s.usage.providers.length > 0) ??
+    null
   return {
     bots: app.roster
       .filter((i) => !isGroup(i.bot))
       .map((i) => islandBot(i.store, i.bot, refKey(i.ref), many ? `${i.bot.name} · ${i.computer.name}` : i.bot.name)),
     permissions: app.roster.flatMap(pendingCards),
-    usage: app.local?.usage.providers ?? [],
+    usage: usageSource?.usage.providers ?? [],
   }
 }
 

@@ -43,9 +43,10 @@ export const pageIcon = (page: AppPage) => ENTRIES.find((entry) => entry.id === 
  */
 export function NavRail({ page, go, dots, approvals, workflows }: { page: AppPage; go: (page: AppPage) => void; dots: Partial<Record<AppPage, Dot | null>>; approvals: number; workflows: boolean }) {
   const tr = useTr()
+  const clientOnly = window.codync.clientOnly
   return (
     <nav className="nav-rail drag">
-      {ENTRIES.filter((entry) => workflows || entry.id !== 'workflows').map(({ id, title, icon }) => (
+      {ENTRIES.filter((entry) => (workflows || entry.id !== 'workflows') && (!clientOnly || entry.id !== 'network')).map(({ id, title, icon }) => (
         <button key={id} data-page={id} className={`nav-rail-entry no-drag ${id === page ? 'selected' : ''}`} title={tr(title)} aria-label={tr(title)} aria-current={id === page ? 'page' : undefined} onClick={() => go(id)}>
           <Icon name={icon} size={16} weight="medium" />
           {dots[id] ? <span className="nav-rail-dot"><NotificationDot dot={dots[id]} /></span> : null}
@@ -53,12 +54,12 @@ export function NavRail({ page, go, dots, approvals, workflows }: { page: AppPag
         </button>
       ))}
       <span className="nav-rail-space" />
-      <AccountNotice />
-      <UpdateBadge size={32} />
+      {clientOnly ? null : <AccountNotice />}
+      {clientOnly ? null : <UpdateBadge size={32} />}
       <button data-page="settings" className={`nav-rail-entry no-drag ${page === 'settings' ? 'selected' : ''}`} title={tr('Settings')} aria-label={tr('Settings')} aria-current={page === 'settings' ? 'page' : undefined} onClick={() => go('settings')}>
         <Icon name="gearshape" size={16} weight="medium" />
       </button>
-      <AccountButton />
+      {clientOnly ? null : <AccountButton />}
     </nav>
   )
 }

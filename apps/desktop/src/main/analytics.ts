@@ -22,9 +22,15 @@ const ENABLED = 'analyticsEnabled'
 const INSTALL_ID = 'analyticsInstallId'
 
 const reported = new Set<HostSetupStage>()
+let clientOnlyMode = false
+
+export function setAnalyticsClientOnly(on: boolean) {
+  clientOnlyMode = on
+}
 
 /** The computer owner's choice, as its host last answered it (`hello`, `setAnalytics`); unknown until then. */
 export function noteAnalyticsSetting(url: string, method: string, value: unknown) {
+  if (clientOnlyMode) return
   // Not an SSH computer's host: those reach the window through loopback tunnels too.
   if (url !== baseURL) return
   const answer = value as { analytics?: unknown; enabled?: unknown } | null
@@ -36,7 +42,7 @@ export function noteAnalyticsSetting(url: string, method: string, value: unknown
 
 /** Once per stage per launch; never from a development run, nor when the owner may have turned analytics off. */
 export function reportHostSetupFailure(stage: HostSetupStage) {
-  if (!app.isPackaged || reported.has(stage)) return
+  if (clientOnlyMode || !app.isPackaged || reported.has(stage)) return
   if (!maySendSetupFailure(prefs.get(ENABLED), existsSync(join(dataDir, 'codync.db')))) return
   reported.add(stage)
   const event = {
@@ -75,5 +81,6 @@ function installId() {
 
 /** Sends an event through the host, best effort: the host may be down or restarting. */
 export function track(host: HostController, event: AnalyticsEvent) {
+  if (clientOnlyMode || host.clientOnly) return
   host.call('track', trackBody(event)).catch(() => {})
 }

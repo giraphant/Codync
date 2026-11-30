@@ -51,7 +51,7 @@ export interface PairingAsk {
  * computer, the selection, and what the menu bar shows. Mirrors kit's `AccountStore`.
  */
 export class AppModel extends Observable {
-  host: HostSnapshot = { state: { kind: 'starting' }, local: null, dev: false, logPath: '' }
+  host: HostSnapshot = { state: { kind: window.codync.clientOnly ? 'disabled' : 'starting' }, local: null, dev: false, logPath: '' }
   computers: Computer[] = []
   stores = new Map<string, BotStore>()
   selection: BotRef | null = null
@@ -95,7 +95,10 @@ export class AppModel extends Observable {
 
   async start() {
     window.codync.host.onChange((s) => this.setHost(s))
-    if (this.mirrors) {
+    if (window.codync.clientOnly) {
+      // Drop renderer analytics silently in client-only mode: zero outbound telemetry.
+      analytics.connect(async () => {})
+    } else if (this.mirrors) {
       // Once per launch; it goes out when this computer's host first answers.
       analytics.track({ event: 'app_opened', at_login: window.codync.openedAtLogin })
       window.codync.app.onCommand((c) => c.kind === 'windowOpened' && analytics.track({ event: 'window_opened' }))
@@ -107,7 +110,7 @@ export class AppModel extends Observable {
     const old = this.host.local
     this.host = snapshot
     const local = snapshot.local
-    this.connectAnalytics(local)
+    if (!window.codync.clientOnly) this.connectAnalytics(local)
     if (!this.mirrors) return this.changed()
     if (local && (old?.computerId !== local.computerId || old.token !== local.token || !this.stores.has(local.computerId))) {
       if (old && old.computerId !== local.computerId) this.detach(old.computerId)

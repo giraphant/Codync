@@ -1,3 +1,4 @@
+import type { ClientOnlyResolution } from '@shared/client-mode'
 import { Fragment, useEffect, useState } from 'react'
 import type { Screen } from '@shared/analytics'
 import { APPEARANCES, type Appearance } from '@shared/appearance'
@@ -47,30 +48,37 @@ const pageScreens: Record<SettingsPage, Screen | null> = { general: 'settings', 
 
 /** The pages with an entry of their own in the window's rail: each shows alone, without the sidebar. */
 const OWN_ENTRY: readonly SettingsPage[] = ['computers', 'network', 'usage']
+const CLIENT_ONLY_HIDDEN: readonly SettingsPage[] = ['access', 'updates', 'network']
 
 /** One settings page under its title; `setPage` turns the Settings entry's sidebar to another of its pages. */
 export function SettingsView({ page, setPage }: { page: SettingsPage; setPage: (page: SettingsPage) => void }) {
   const tr = useTr()
-  const current = pages.find((p) => p.id === page)!
-  const listed = pages.filter((p) => !OWN_ENTRY.includes(p.id))
-  useScreenViewed(pageScreens[page])
+  const clientOnly = window.codync.clientOnly
+  const effectivePage: SettingsPage = clientOnly && CLIENT_ONLY_HIDDEN.includes(page) ? 'general' : page
+  const current = pages.find((p) => p.id === effectivePage)!
+  const listed = pages.filter((p) => !OWN_ENTRY.includes(p.id) && (!clientOnly || !CLIENT_ONLY_HIDDEN.includes(p.id)))
+  useScreenViewed(pageScreens[effectivePage])
   return (
     <div className="settings">
-      {OWN_ENTRY.includes(page) ? null : (
+      {OWN_ENTRY.includes(effectivePage) ? null : (
         <nav className="settings-sidebar">
-          {['Personal', thisComputer].map((group) => (
-            <Fragment key={group}>
-              <div className="settings-group">{tr(group)}</div>
-              {listed.filter((p) => p.group === group).map((item) => (
-                <button key={item.id} className={`settings-item ${item.id === page ? 'selected' : ''}`} aria-current={item.id === page ? 'page' : undefined} onClick={() => setPage(item.id)}>
-                  <IconSlot width={18} tone="secondary">
-                    <Icon name={item.icon} size={13} />
-                  </IconSlot>
-                  <Text truncate grow>{tr(item.title)}</Text>
-                </button>
-              ))}
-            </Fragment>
-          ))}
+          {['Personal', thisComputer].map((group) => {
+            const items = listed.filter((p) => p.group === group)
+            if (!items.length) return null
+            return (
+              <Fragment key={group}>
+                <div className="settings-group">{tr(group)}</div>
+                {items.map((item) => (
+                  <button key={item.id} className={`settings-item ${item.id === effectivePage ? 'selected' : ''}`} aria-current={item.id === effectivePage ? 'page' : undefined} onClick={() => setPage(item.id)}>
+                    <IconSlot width={18} tone="secondary">
+                      <Icon name={item.icon} size={13} />
+                    </IconSlot>
+                    <Text truncate grow>{tr(item.title)}</Text>
+                  </button>
+                ))}
+              </Fragment>
+            )
+          })}
         </nav>
       )}
       <div className="settings-main">
@@ -78,8 +86,8 @@ export function SettingsView({ page, setPage }: { page: SettingsPage; setPage: (
           <Icon name={current.icon} size={30} weight="medium" />
           <Text as="h2" size={24} weight="semibold" tone="text">{tr(current.title)}</Text>
         </HStack>
-        <div key={page} className="settings-page">
-          <PageContent page={page} />
+        <div key={effectivePage} className="settings-page">
+          <PageContent page={effectivePage} />
         </div>
       </div>
     </div>
@@ -105,7 +113,11 @@ function PageContent({ page }: { page: SettingsPage }) {
         </StoreContext.Provider>
       ) : (
         <CardForm>
-          <Text tone="secondary">{tr(isMac ? "Voice keys are kept by This Mac's host, which isn't running." : "Voice keys are kept by {computer}'s host, which isn't running.").replaceAll('{computer}', () => thisMac)}</Text>
+          <Text tone="secondary">
+            {window.codync.clientOnly
+              ? tr('Voice keys are stored on each remote host rather than in client-only mode.')
+              : tr(isMac ? "Voice keys are kept by This Mac's host, which isn't running." : "Voice keys are kept by {computer}'s host, which isn't running.").replaceAll('{computer}', () => thisMac)}
+          </Text>
         </CardForm>
       )
     case 'usage':
@@ -122,6 +134,7 @@ function PageContent({ page }: { page: SettingsPage }) {
 /** Account, window and app preferences. */
 function GeneralSettings() {
   const account = useAccount()
+  const clientOnly = window.codync.clientOnly
   const [appearance, setAppearance] = useState<Appearance>('system')
   useEffect(() => void window.codync.app.appearance().then(setAppearance), [])
   const [textSize, setTextSize] = usePref(prefs.textSize)
@@ -145,36 +158,38 @@ function GeneralSettings() {
 
   return (
     <CardForm>
-      <CardSection title="Account" footer={account.errorMessage}>
-        <div className="settings-row">
-          <Icon name="person.crop.circle" size={26} color="var(--secondary)" />
-          <VStack grow className="settings-stack">
-            <Text truncate>
-              {account.isSignedIn ? (account.user?.email ?? tr(`Signed in`)) : tr(`Not signed in`)}
-            </Text>
-            <Text size="caption" tone="secondary">
-              {account.isSignedIn ? tr(`Reach your computers from anywhere`) : tr(`Sign in to reach your computers from anywhere`)}
-            </Text>
-          </VStack>
-          {account.isSignedIn ? (
-            <Button kind="secondary" onClick={() => void account.signOut()} disabled={account.isBusy}>
-              {account.isBusy ? 'Please wait…' : 'Sign out'}
-            </Button>
-          ) : (
-            <>
-              <Button kind="secondary" onClick={() => void account.signIn('apple')} disabled={account.isBusy}>
-                Apple
+      {clientOnly ? null : (
+        <CardSection title="Account" footer={account.errorMessage}>
+          <div className="settings-row">
+            <Icon name="person.crop.circle" size={26} color="var(--secondary)" />
+            <VStack grow className="settings-stack">
+              <Text truncate>
+                {account.isSignedIn ? (account.user?.email ?? tr(`Signed in`)) : tr(`Not signed in`)}
+              </Text>
+              <Text size="caption" tone="secondary">
+                {account.isSignedIn ? tr(`Reach your computers from anywhere`) : tr(`Sign in to reach your computers from anywhere`)}
+              </Text>
+            </VStack>
+            {account.isSignedIn ? (
+              <Button kind="secondary" onClick={() => void account.signOut()} disabled={account.isBusy}>
+                {account.isBusy ? 'Please wait…' : 'Sign out'}
               </Button>
-              <Button kind="secondary" onClick={() => void account.signIn('google')} disabled={account.isBusy}>
-                Google
-              </Button>
-              <Button kind="secondary" onClick={() => void account.signIn('github')} disabled={account.isBusy}>
-                GitHub
-              </Button>
-            </>
-          )}
-        </div>
-      </CardSection>
+            ) : (
+              <>
+                <Button kind="secondary" onClick={() => void account.signIn('apple')} disabled={account.isBusy}>
+                  Apple
+                </Button>
+                <Button kind="secondary" onClick={() => void account.signIn('google')} disabled={account.isBusy}>
+                  Google
+                </Button>
+                <Button kind="secondary" onClick={() => void account.signIn('github')} disabled={account.isBusy}>
+                  GitHub
+                </Button>
+              </>
+            )}
+          </div>
+        </CardSection>
+      )}
       <CardSection title="Appearance">
         <ValueRow label="Theme">
           <ChoicePicker selection={appearance} options={[...APPEARANCES]} onChange={(value) => void window.codync.app.setAppearance(value).then(setAppearance)} />
@@ -249,7 +264,8 @@ function GeneralSettings() {
           Open at login
         </Switch>
       </CardSection>
-      <PrivacySettings />
+      <ClientOnlySettings />
+      {clientOnly ? null : <PrivacySettings />}
       <HiddenBotsSection />
       {/* One row a link, as the card's other rows: the card is their fill, so they need none of their own. */}
       <CardSection title="Support">
@@ -265,6 +281,33 @@ function GeneralSettings() {
         ))}
       </CardSection>
     </CardForm>
+  )
+}
+
+/** Persisted client-only mode preference (takes effect on next launch; overridden by CLI flag / env var). */
+function ClientOnlySettings() {
+  const tr = useTr()
+  const [config, setConfig] = useState<ClientOnlyResolution | null>(null)
+  useEffect(() => void window.codync.app.clientOnlyConfig().then(setConfig), [])
+  const persisted = config?.persisted ?? window.codync.clientOnly
+  const overridden = config?.source === 'cli' || config?.source === 'env'
+  const needsRestart = config !== null && config.persisted !== window.codync.clientOnly && !overridden
+  const footer = overridden
+    ? config.source === 'cli'
+      ? tr('This launch is overridden by --client-only / --no-client-only on the command line.')
+      : tr('This launch is overridden by the CODYNC_CLIENT_ONLY environment variable.')
+    : needsRestart
+      ? tr('Restart Codync to apply this change.')
+      : tr('Never starts a local codync-host and disables telemetry, auto-updates and cloud sign-in. Connects only to remote computers you explicitly pair or configure.')
+  return (
+    <CardSection title="Client mode" footer={footer}>
+      <SwitchRow
+        title="Pure remote client mode"
+        detail="Run without a local host, telemetry, auto-updates or cloud sign-in (takes effect on next launch)."
+        on={persisted}
+        onChange={(on) => void window.codync.app.setClientOnly(on).then(setConfig)}
+      />
+    </CardSection>
   )
 }
 
