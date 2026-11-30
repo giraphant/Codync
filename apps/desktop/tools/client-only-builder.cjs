@@ -4,6 +4,7 @@ const { execFileSync } = require('node:child_process')
 const { accessSync, existsSync, readdirSync, readFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { parse } = require('yaml')
+const { createClientOnlyMacSigningConfig, resolveSigningMode } = require('./client-only-signing.cjs')
 
 const root = join(__dirname, '..')
 const base = parse(readFileSync(join(root, 'electron-builder.yml'), 'utf8'))
@@ -52,12 +53,18 @@ async function verifyClientOnlyBeforePack(context) {
   }
 }
 
+const targetArch = process.env.CODYNC_CLIENT_ONLY_ARCH || process.arch
+const signing = resolveSigningMode(process.env)
+const dmgBackground = join(root, 'build/client-only/dmg-background.tiff')
+
 async function verifyClientOnlyAfterPack(context) {
   const hits = findForbiddenEntries(context.appOutDir)
   if (hits.length > 0) {
     throw new Error(`Client-only bundle must not contain host or screen binaries: ${hits.join(', ')}`)
   }
-  if (context.electronPlatformName === 'darwin' && !signIdentity) {
+  // When signing with a Developer ID certificate, electron-builder runs @electron/osx-sign right after afterPack
+  // so every nested framework, helper, dylib and the outer .app gets signed inside-out with hardened runtime.
+  if (context.electronPlatformName === 'darwin' && !signing.enabled) {
     const productName = context.packager?.appInfo?.productFilename || 'Codync Client'
     const appPath = join(context.appOutDir, `${productName}.app`)
     if (existsSync(join(appPath, 'Contents/MacOS'))) {
@@ -67,10 +74,6 @@ async function verifyClientOnlyAfterPack(context) {
     }
   }
 }
-
-const targetArch = process.env.CODYNC_CLIENT_ONLY_ARCH || process.arch
-const signIdentity = process.env.CSC_NAME?.trim() || null
-const dmgBackground = join(root, 'build/client-only/dmg-background.tiff')
 
 module.exports = {
   ...base,
@@ -96,19 +99,18 @@ module.exports = {
   publish: null,
   mac: {
     ...base.mac,
+    ...createClientOnlyMacSigningConfig(base.mac, process.env),
     target: [{ target: 'dmg', arch: [targetArch] }],
     artifactName: 'Codync-Client-Only-${arch}.${ext}',
-    identity: signIdentity,
-    hardenedRuntime: Boolean(signIdentity),
-    timestamp: 'none',
     signIgnore: [],
     extraResources: [],
     extraFiles: [],
-    notarize: false,
   },
   dmg: {
     ...base.dmg,
     artifactName: 'Codync-Client-Only-${arch}.dmg',
     background: existsSync(dmgBackground) ? 'build/client-only/dmg-background.tiff' : undefined,
+    sign: false,
+    writeUpdateInfo: false,
   },
 }
