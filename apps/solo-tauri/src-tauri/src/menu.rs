@@ -26,7 +26,12 @@ pub fn build_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
 }
 
 pub fn build_menu_for_mode(app: &AppHandle<Wry>, remote_keyboard: bool) -> tauri::Result<Menu<Wry>> {
-    let app_name = app.package_info().name.clone();
+    let app_name = app
+        .config()
+        .product_name
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| crate::APP_NAME.to_string());
 
     let app_menu = Submenu::with_items(
         app,

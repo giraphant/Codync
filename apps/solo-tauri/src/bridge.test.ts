@@ -55,7 +55,7 @@ describe('base64 helpers', () => {
   it('round-trips empty, small, and large (>128 KiB) binary payloads without stack overflow', () => {
     assert.deepEqual(base64ToBytes(bytesToBase64(new Uint8Array(0))), new Uint8Array(0))
 
-    const small = new TextEncoder().encode('hello Codync Solo Tauri!')
+    const small = new TextEncoder().encode('hello Codync Solo!')
     assert.deepEqual(base64ToBytes(bytesToBase64(small)), small)
 
     const large = new Uint8Array(200_000)
@@ -74,7 +74,7 @@ describe('createTauriBridge', () => {
     })
 
     assert.equal(bridge.platform, 'darwin')
-    assert.equal(bridge.appName, 'Codync Solo Tauri')
+    assert.equal(bridge.appName, 'Codync Solo')
     assert.equal(bridge.clientOnly, true)
     assert.equal(bridge.hostPort, 0)
     assert.equal(bridge.computerName, 'Alice MacBook')

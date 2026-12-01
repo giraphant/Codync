@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Builds, optionally Developer-ID signs & notarizes, and packages Codync Solo Tauri for macOS arm64.
+# Builds, optionally Developer-ID signs & notarizes, and packages Codync Solo for macOS arm64.
 # Credential-free: reads optional signing & notarization settings from environment variables.
 #
 # Output:
-#   apps/solo-tauri/out/Codync Solo Tauri.app
-#   apps/solo-tauri/out/Codync-Solo-Tauri-arm64.dmg
+#   apps/solo-tauri/out/Codync Solo.app
+#   apps/solo-tauri/out/Codync-Solo-arm64.dmg
 #
 # Optional signing environment variables (defaults to ad-hoc signing when omitted):
 #   APPLE_SIGN_IDENTITY or CSC_NAME   Developer ID Application identity or SHA-1 hash
@@ -30,8 +30,8 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOLO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT_DIR="$SOLO_ROOT/out"
-APP_NAME="Codync Solo Tauri"
-DMG_NAME="Codync-Solo-Tauri-arm64.dmg"
+APP_NAME="Codync Solo"
+DMG_NAME="Codync-Solo-arm64.dmg"
 ENTITLEMENTS="$SOLO_ROOT/src-tauri/entitlements.plist"
 
 CLEAN_BUILD=0
@@ -74,7 +74,9 @@ if [[ "$CLEAN_BUILD" -eq 1 ]]; then
     "$SOLO_ROOT/dist" \
     "$OUT_DIR" \
     "$SOLO_ROOT/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/${APP_NAME}.app" \
-    "$SOLO_ROOT/src-tauri/target/release/bundle/macos/${APP_NAME}.app"
+    "$SOLO_ROOT/src-tauri/target/release/bundle/macos/${APP_NAME}.app" \
+    "$SOLO_ROOT/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Codync Solo Tauri.app" \
+    "$SOLO_ROOT/src-tauri/target/release/bundle/macos/Codync Solo Tauri.app"
 fi
 
 echo "==> Building Release ${APP_NAME}.app (arm64)..."
@@ -102,6 +104,7 @@ rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 TARGET_APP="$OUT_DIR/${APP_NAME}.app"
 ditto "$BUILT_APP" "$TARGET_APP"
+xattr -cr "$TARGET_APP"
 
 SIGN_IDENTITY="${APPLE_SIGN_IDENTITY:-${CSC_NAME:-}}"
 if [[ -n "$SIGN_IDENTITY" ]]; then
@@ -195,7 +198,7 @@ if [[ "$RUN_NOTARIZE" -eq 1 ]] && has_notary_credentials; then
   fi
   # Notarize and staple the .app BEFORE wrapping it into the DMG so the .app inside the mounted DMG
   # also carries its own stapled notarization ticket.
-  ZIP_PATH="$OUT_DIR/Codync-Solo-Tauri-notary.zip"
+  ZIP_PATH="$OUT_DIR/Codync-Solo-notary.zip"
   rm -f "$ZIP_PATH"
   ditto -c -k --keepParent "$TARGET_APP" "$ZIP_PATH"
   notarize_artifact "$ZIP_PATH"
@@ -211,7 +214,7 @@ fi
 DMG_PATH="$OUT_DIR/$DMG_NAME"
 if [[ "$CREATE_DMG" -eq 1 ]]; then
   echo "==> Creating drag-to-Applications DMG (${DMG_NAME})..."
-  STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/codync-solo-tauri-dmg.XXXXXX")"
+  STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/codync-solo-dmg.XXXXXX")"
   ditto "$TARGET_APP" "$STAGE_DIR/${APP_NAME}.app"
   ln -s /Applications "$STAGE_DIR/Applications"
 

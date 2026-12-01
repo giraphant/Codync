@@ -48,6 +48,6 @@ installDragRegionHandler({
 // Dynamic import guarantees the bundler can never evaluate renderer modules ahead of `window.codync`.
 void import('@desktop-renderer/main').catch((error: unknown) => {
   const msg = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
-  console.error('[codync-solo-tauri] failed to boot renderer:', error)
+  console.error('[codync-solo] failed to boot renderer:', error)
   void invoke('app_log_error', { message: `Renderer boot failed: ${msg}` }).catch(() => {})
 })

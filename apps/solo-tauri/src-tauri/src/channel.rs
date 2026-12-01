@@ -343,7 +343,7 @@ where
 
     let trimmed_name = params.device_name.trim();
     let device_name: String = if trimmed_name.is_empty() {
-        "Codync Solo Tauri".to_string()
+        "Codync Solo".to_string()
     } else {
         trimmed_name.chars().take(100).collect()
     };

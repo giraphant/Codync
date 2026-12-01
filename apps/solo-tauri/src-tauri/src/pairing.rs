@@ -1,6 +1,6 @@
 //! Direct pairing link & `codync-host pair --json` parser matching `apps/desktop/src/shared/direct.ts`.
 //!
-//! Hard security rule: Codync Solo Tauri NEVER uses or stores any `cloud` field from pairing links.
+//! Hard security rule: Codync Solo NEVER uses or stores any `cloud` field from pairing links.
 
 use crate::crypto::{computer_id, unb64url_n};
 use serde::{Deserialize, Serialize};

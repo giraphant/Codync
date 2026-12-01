@@ -1,4 +1,4 @@
-//! Codync Solo Tauri: lightweight pure client-only desktop app (Tauri v2 + WKWebView).
+//! Codync Solo: lightweight pure client-only desktop app (Tauri v2 + WKWebView).
 //!
 //! Security guarantees:
 //! - ZERO local `codync-host` binary or process.
@@ -39,7 +39,7 @@ use url::Url;
 
 const CHAT_WINDOW_MIN_WIDTH: f64 = 688.0;
 const CHAT_WINDOW_MIN_HEIGHT: f64 = 500.0;
-const APP_NAME: &str = "Codync Solo Tauri";
+pub(crate) const APP_NAME: &str = "Codync Solo";
 
 struct AppState {
     direct: DirectManager,
@@ -428,7 +428,7 @@ fn app_set_remote_keyboard(app: AppHandle<Wry>, active: bool) -> Result<(), Stri
 fn app_log_error(message: String) {
     // Pure client-only: print renderer errors to local stderr only, never upload telemetry.
     let truncated: String = message.chars().take(1024).collect();
-    eprintln!("[codync-solo-tauri renderer] {truncated}");
+    eprintln!("[codync-solo renderer] {truncated}");
 }
 
 #[tauri::command]
@@ -629,7 +629,7 @@ pub fn run() {
             app_reset_all_data,
         ])
         .build(tauri::generate_context!())
-        .expect("error building Codync Solo Tauri");
+        .expect("error building Codync Solo");
 
     app.run(|app_handle, event| match event {
         #[cfg(target_os = "macos")]

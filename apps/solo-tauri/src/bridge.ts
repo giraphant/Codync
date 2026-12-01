@@ -59,7 +59,7 @@ interface WireStreamEnd {
 
 const DEFAULT_BOOT: TauriBootConfig = {
   platform: 'darwin',
-  appName: 'Codync Solo Tauri',
+  appName: 'Codync Solo',
   appScheme: 'codync',
   hostPort: 0,
   appVersion: '2.55.0',
@@ -408,7 +408,7 @@ export function createTauriBridge(runtime: TauriRuntime, bootOverride?: Partial<
       reportError: (report) => {
         // Pure client-only: log locally for developer visibility, never upload telemetry.
         const msg = `${report.type}: ${report.value ?? ''} (${report.mechanism})`
-        console.error('[codync-solo-tauri]', msg)
+        console.error('[codync-solo]', msg)
         void runtime.invoke('app_log_error', { message: msg }).catch(noop)
       },
       openExternal: (url: string) => {
