@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Builds, optionally Developer-ID signs & notarizes, and packages Codync Solo Tauri for macOS arm64.
+# Credential-free: reads optional signing & notarization settings from environment variables.
 #
 # Output:
 #   apps/solo-tauri/out/Codync Solo Tauri.app
@@ -9,10 +10,16 @@
 #   APPLE_SIGN_IDENTITY or CSC_NAME   Developer ID Application identity or SHA-1 hash
 #
 # Optional notarization environment variables (requires Developer ID signing):
-#   NOTARY_KEYCHAIN_PROFILE           Keychain profile from `xcrun notarytool store-credentials`
-#     (optional NOTARY_KEYCHAIN)
+#   NOTARY_KEYCHAIN_PROFILE / APPLE_KEYCHAIN_PROFILE
+#                                     Keychain profile from `xcrun notarytool store-credentials`
+#     (optional NOTARY_KEYCHAIN / APPLE_KEYCHAIN)
 #   OR APPLE_API_KEY + APPLE_API_KEY_ID (+ optional APPLE_API_ISSUER)
 #   OR APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID
+#
+# Flags:
+#   --clean       Remove dist/, out/, and stale macOS app bundles before building
+#   --no-dmg      Skip creating the DMG archive
+#   --no-notarize Skip notarization even if credentials are present
 set -euo pipefail
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -27,10 +34,54 @@ APP_NAME="Codync Solo Tauri"
 DMG_NAME="Codync-Solo-Tauri-arm64.dmg"
 ENTITLEMENTS="$SOLO_ROOT/src-tauri/entitlements.plist"
 
+CLEAN_BUILD=0
+CREATE_DMG=1
+RUN_NOTARIZE=1
+ZIP_PATH=""
+STAGE_DIR=""
+
+cleanup() {
+  if [[ -n "$ZIP_PATH" ]]; then
+    rm -f "$ZIP_PATH"
+  fi
+  if [[ -n "$STAGE_DIR" ]]; then
+    rm -rf "$STAGE_DIR"
+  fi
+}
+trap cleanup EXIT
+
+for arg in "$@"; do
+  case "$arg" in
+    --clean) CLEAN_BUILD=1 ;;
+    --no-dmg) CREATE_DMG=0 ;;
+    --no-notarize) RUN_NOTARIZE=0 ;;
+    -h|--help)
+      sed -n '2,23p' "$0"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
 cd "$SOLO_ROOT"
 
+if [[ "$CLEAN_BUILD" -eq 1 ]]; then
+  echo "==> Cleaning previous build outputs..."
+  rm -rf \
+    "$SOLO_ROOT/dist" \
+    "$OUT_DIR" \
+    "$SOLO_ROOT/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/${APP_NAME}.app" \
+    "$SOLO_ROOT/src-tauri/target/release/bundle/macos/${APP_NAME}.app"
+fi
+
 echo "==> Building Release ${APP_NAME}.app (arm64)..."
-npx tauri build --bundles app --target aarch64-apple-darwin
+# Ensure Tauri doesn't invoke its own partial signing/notarization pass; this script handles signing,
+# notarization, and stapling for both the .app and the wrapping .dmg.
+env -u APPLE_SIGNING_IDENTITY -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
+  npx tauri build --bundles app --target aarch64-apple-darwin
 
 BUILT_APP="$SOLO_ROOT/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/${APP_NAME}.app"
 if [[ ! -d "$BUILT_APP" ]]; then
@@ -42,15 +93,15 @@ if [[ ! -d "$BUILT_APP" ]]; then
 fi
 
 echo "==> Verifying client-only bundle hygiene..."
-if find "$BUILT_APP" \( -iname "*codync-host*" -o -iname "*CodyncScreen*" \) | grep -q .; then
-  echo "Error: Forbidden host/screen binary detected inside ${APP_NAME}.app!" >&2
+if find "$BUILT_APP" \( -iname "*codync-host*" -o -iname "*CodyncScreen*" -o -iname "*posthog*" -o -iname "*clerk*" \) | grep -q .; then
+  echo "Error: Forbidden host/screen/telemetry artifact detected inside ${APP_NAME}.app!" >&2
   exit 1
 fi
 
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 TARGET_APP="$OUT_DIR/${APP_NAME}.app"
-cp -R "$BUILT_APP" "$TARGET_APP"
+ditto "$BUILT_APP" "$TARGET_APP"
 
 SIGN_IDENTITY="${APPLE_SIGN_IDENTITY:-${CSC_NAME:-}}"
 if [[ -n "$SIGN_IDENTITY" ]]; then
@@ -66,53 +117,130 @@ else
   codesign --verify --deep --strict "$TARGET_APP"
 fi
 
-echo "==> Creating drag-to-Applications DMG (${DMG_NAME})..."
-STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/codync-solo-tauri-dmg.XXXXXX")"
-trap 'rm -rf "$STAGE_DIR"' EXIT
-cp -R "$TARGET_APP" "$STAGE_DIR/"
-ln -s /Applications "$STAGE_DIR/Applications"
-
-DMG_PATH="$OUT_DIR/$DMG_NAME"
-rm -f "$DMG_PATH"
-hdiutil create \
-  -volname "$APP_NAME" \
-  -srcfolder "$STAGE_DIR" \
-  -ov \
-  -format UDZO \
-  "$DMG_PATH"
-
-if [[ -n "$SIGN_IDENTITY" ]]; then
-  codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
-fi
-
-NOTARY_ARGS=()
-if [[ -n "${NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
-  NOTARY_ARGS=(--keychain-profile "$NOTARY_KEYCHAIN_PROFILE")
-  if [[ -n "${NOTARY_KEYCHAIN:-}" ]]; then
-    NOTARY_ARGS+=(--keychain "$NOTARY_KEYCHAIN")
+has_notary_credentials() {
+  local profile="${NOTARY_KEYCHAIN_PROFILE:-${APPLE_KEYCHAIN_PROFILE:-}}"
+  if [[ -n "$profile" ]]; then
+    return 0
+  elif [[ -n "${APPLE_API_KEY:-}" && -n "${APPLE_API_KEY_ID:-}" ]]; then
+    return 0
+  elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+    return 0
   fi
-elif [[ -n "${APPLE_API_KEY:-}" && -n "${APPLE_API_KEY_ID:-}" ]]; then
-  NOTARY_ARGS=(--key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID")
-  if [[ -n "${APPLE_API_ISSUER:-}" ]]; then
-    NOTARY_ARGS+=(--issuer "$APPLE_API_ISSUER")
-  fi
-elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
-  NOTARY_ARGS=(--apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID")
-fi
+  return 1
+}
 
-if [[ ${#NOTARY_ARGS[@]} -gt 0 ]]; then
+notary_auth_args() {
+  local profile="${NOTARY_KEYCHAIN_PROFILE:-${APPLE_KEYCHAIN_PROFILE:-}}"
+  local keychain="${NOTARY_KEYCHAIN:-${APPLE_KEYCHAIN:-}}"
+
+  if [[ -n "$profile" ]]; then
+    printf '%s\n' "--keychain-profile" "$profile"
+    if [[ -n "$keychain" ]]; then
+      printf '%s\n' "--keychain" "$keychain"
+    fi
+  elif [[ -n "${APPLE_API_KEY:-}" && -n "${APPLE_API_KEY_ID:-}" ]]; then
+    printf '%s\n' "--key" "$APPLE_API_KEY" "--key-id" "$APPLE_API_KEY_ID"
+    if [[ -n "${APPLE_API_ISSUER:-}" ]]; then
+      printf '%s\n' "--issuer" "$APPLE_API_ISSUER"
+    fi
+  elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+    printf '%s\n' "--apple-id" "$APPLE_ID" "--password" "$APPLE_APP_SPECIFIC_PASSWORD" "--team-id" "$APPLE_TEAM_ID"
+  else
+    return 1
+  fi
+}
+
+notarize_artifact() {
+  local target_path="$1"
+  local auth_args=()
+  local line
+  while IFS= read -r line; do
+    auth_args+=("$line")
+  done < <(notary_auth_args)
+
+  if [[ "${#auth_args[@]}" -eq 0 ]]; then
+    echo "Error: notarize_artifact called without credentials." >&2
+    return 1
+  fi
+
+  echo "==> Submitting $(basename "$target_path") to Apple Notary service..."
+  local submit_json=""
+  local submit_exit=0
+  submit_json="$(xcrun notarytool submit "$target_path" "${auth_args[@]}" --wait --output-format json)" || submit_exit=$?
+
+  local submission_id=""
+  local status=""
+  if [[ -n "$submit_json" ]]; then
+    submission_id="$(printf '%s' "$submit_json" | plutil -extract id raw - 2>/dev/null || true)"
+    status="$(printf '%s' "$submit_json" | plutil -extract status raw - 2>/dev/null || true)"
+  fi
+
+  echo "    Submission ID: ${submission_id:-unknown}"
+  echo "    Status:        ${status:-unknown}"
+
+  if [[ "$submit_exit" -ne 0 || "$status" != "Accepted" ]]; then
+    if [[ -n "$submission_id" ]]; then
+      echo "==> Fetching notarization log for ${submission_id}..." >&2
+      xcrun notarytool log "$submission_id" "${auth_args[@]}" >&2 || true
+    fi
+    echo "Error: Apple notarization failed for $(basename "$target_path") (id=${submission_id:-unknown}, status=${status:-unknown})" >&2
+    return 1
+  fi
+}
+
+if [[ "$RUN_NOTARIZE" -eq 1 ]] && has_notary_credentials; then
   if [[ -z "$SIGN_IDENTITY" ]]; then
     echo "Error: Notarization requires APPLE_SIGN_IDENTITY or CSC_NAME." >&2
     exit 1
   fi
-  echo "==> Submitting ${DMG_NAME} to Apple Notary service..."
-  xcrun notarytool submit "$DMG_PATH" "${NOTARY_ARGS[@]}" --wait
-  echo "==> Stapling notarization ticket..."
+  # Notarize and staple the .app BEFORE wrapping it into the DMG so the .app inside the mounted DMG
+  # also carries its own stapled notarization ticket.
+  ZIP_PATH="$OUT_DIR/Codync-Solo-Tauri-notary.zip"
+  rm -f "$ZIP_PATH"
+  ditto -c -k --keepParent "$TARGET_APP" "$ZIP_PATH"
+  notarize_artifact "$ZIP_PATH"
+  echo "==> Stapling notarization ticket to ${APP_NAME}.app..."
   xcrun stapler staple "$TARGET_APP"
-  xcrun stapler staple "$DMG_PATH"
-  xcrun stapler validate "$DMG_PATH"
+  xcrun stapler validate "$TARGET_APP"
+  rm -f "$ZIP_PATH"
+  ZIP_PATH=""
+elif [[ "$RUN_NOTARIZE" -eq 1 && -n "$SIGN_IDENTITY" ]]; then
+  echo "==> No notarization credentials set; skipping notarization."
+fi
+
+DMG_PATH="$OUT_DIR/$DMG_NAME"
+if [[ "$CREATE_DMG" -eq 1 ]]; then
+  echo "==> Creating drag-to-Applications DMG (${DMG_NAME})..."
+  STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/codync-solo-tauri-dmg.XXXXXX")"
+  ditto "$TARGET_APP" "$STAGE_DIR/${APP_NAME}.app"
+  ln -s /Applications "$STAGE_DIR/Applications"
+
+  rm -f "$DMG_PATH"
+  hdiutil create \
+    -volname "$APP_NAME" \
+    -srcfolder "$STAGE_DIR" \
+    -ov \
+    -format UDZO \
+    "$DMG_PATH"
+
+  if [[ -n "$SIGN_IDENTITY" ]]; then
+    echo "==> Signing ${DMG_NAME}..."
+    codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG_PATH"
+    codesign --verify --verbose=2 "$DMG_PATH"
+    if [[ "$RUN_NOTARIZE" -eq 1 ]] && has_notary_credentials; then
+      notarize_artifact "$DMG_PATH"
+      echo "==> Stapling notarization ticket to ${DMG_NAME}..."
+      xcrun stapler staple "$DMG_PATH"
+      xcrun stapler validate "$DMG_PATH"
+    fi
+  fi
 fi
 
 echo "==> Done!"
-du -sh "$TARGET_APP" "$DMG_PATH"
-shasum -a 256 "$DMG_PATH"
+echo "    App: $TARGET_APP"
+du -sh "$TARGET_APP"
+if [[ "$CREATE_DMG" -eq 1 && -f "$DMG_PATH" ]]; then
+  echo "    DMG: $DMG_PATH"
+  du -sh "$DMG_PATH"
+  shasum -a 256 "$DMG_PATH"
+fi
