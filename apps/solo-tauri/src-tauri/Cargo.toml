@@ -1,0 +1,56 @@
+[package]
+name = "codync-solo-tauri"
+version = "2.55.0"
+edition = "2024"
+description = "Codync Solo (Tauri v2 + WKWebView): pure remote E2E Direct Channel client"
+license = "Apache-2.0"
+
+[lib]
+name = "codync_solo_tauri_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.23.1"
+chacha20poly1305 = "0.11.0"
+dirs = "7.0.0"
+ed25519-dalek = "3.0.0"
+futures-util = "0.3"
+getrandom = "0.4"
+hkdf = "0.13.0"
+http = "1"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11.0"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+url = "2.5"
+uuid = { version = "1", features = ["v4"] }
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+zeroize = "1"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = "s"
+
+[profile.release.build-override]
+strip = false
+opt-level = 0
+

@@ -1,0 +1,40 @@
+{
+  "name": "codync-solo-tauri",
+  "version": "2.55.0",
+  "private": true,
+  "type": "module",
+  "description": "Codync Solo (Tauri v2 + WKWebView): pure remote E2E Direct Channel desktop client wrapping the official Codync React renderer.",
+  "scripts": {
+    "icons": "node scripts/export-symbols.mjs",
+    "dev": "vite",
+    "build:web": "node scripts/export-symbols.mjs && vite build",
+    "tauri": "tauri",
+    "build": "tauri build --bundles app",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test --experimental-strip-types src/*.test.ts"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/plugin-dialog": "^2.2.1",
+    "@tauri-apps/plugin-notification": "^2.2.2",
+    "@tauri-apps/plugin-opener": "^2.2.6",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-web-links": "^0.12.0",
+    "@xterm/xterm": "^6.0.0",
+    "lucide": "^1.52.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "@types/node": "^24.0.0",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "typescript": "^6.0.3",
+    "vite": "^7.3.6"
+  }
+}

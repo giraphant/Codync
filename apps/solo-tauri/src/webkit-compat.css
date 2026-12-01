@@ -1,0 +1,45 @@
+/* WebKit compatibility sheet for running the unmodified official Codync desktop renderer inside WKWebView. */
+
+html {
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Prevent accidental text selection while dragging titlebar / header chrome in WKWebView. */
+.drag,
+.window-bar,
+.top-chrome,
+.workflow-hud {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* WebKit prefix pairing for frosted chrome layers that use unprefixed backdrop-filter in desktop CSS. */
+.top-fade::before {
+  -webkit-backdrop-filter: blur(20px);
+}
+.sidebar-header::after {
+  -webkit-backdrop-filter: blur(16px);
+}
+.composer-blur::before,
+.chat-controls-blur::before {
+  -webkit-backdrop-filter: blur(20px);
+}
+.whats-new-backdrop {
+  -webkit-backdrop-filter: blur(10px);
+}
+:is(.card-form, .settings-computers, .market-scroll, .market-panel-scroll, .details-scroll, .bot-form, .group-scroll, .routine-form, .bot-conversation-scroll, .create-body, .import-body, .bot-template-body)::before,
+:is(.card-form, .settings-computers, .market-scroll, .market-panel-scroll, .details-scroll, .bot-form, .group-scroll, .routine-form, .bot-conversation-scroll, .create-body, .import-body, .bot-template-body)::after {
+  -webkit-backdrop-filter: blur(12px);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .top-fade::before,
+  .sidebar-header::after,
+  .composer-blur::before,
+  .chat-controls-blur::before,
+  .whats-new-backdrop,
+  :is(.card-form, .settings-computers, .market-scroll, .market-panel-scroll, .details-scroll, .bot-form, .group-scroll, .routine-form, .bot-conversation-scroll, .create-body, .import-body, .bot-template-body)::before,
+  :is(.card-form, .settings-computers, .market-scroll, .market-panel-scroll, .details-scroll, .bot-form, .group-scroll, .routine-form, .bot-conversation-scroll, .create-body, .import-body, .bot-template-body)::after {
+    -webkit-backdrop-filter: none;
+  }
+}
