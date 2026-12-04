@@ -61,15 +61,12 @@ export function unregisterScreenAgent() {
   prefs.set('screenHelperStamp', null)
 }
 
-export function registerScreenIPC(options: { clientOnly?: boolean } = {}) {
-  ipcMain.handle('screen:state', () => {
-    if (options.clientOnly) return { available: false, needsApproval: false, registered: false }
-    return {
-      available: !isMac || (app.isPackaged && existsSync(join(process.resourcesPath, '..', `Library/LoginItems/${identity.screenName}.app/Contents/MacOS/${identity.screenName}`))),
-      needsApproval: status() === 'requires-approval',
-      registered: status() === 'enabled',
-    }
-  })
-  ipcMain.handle('screen:setAgent', (_e, on: boolean) => (options.clientOnly ? { needsApproval: false } : setScreenAgent(on)))
-  ipcMain.handle('screen:syncAgent', (_e, enabled: boolean) => (options.clientOnly ? { needsApproval: false } : syncScreenAgent(enabled)))
+export function registerScreenIPC() {
+  ipcMain.handle('screen:state', () => ({
+    available: !isMac || (app.isPackaged && existsSync(join(process.resourcesPath, '..', `Library/LoginItems/${identity.screenName}.app/Contents/MacOS/${identity.screenName}`))),
+    needsApproval: status() === 'requires-approval',
+    registered: status() === 'enabled',
+  }))
+  ipcMain.handle('screen:setAgent', (_e, on: boolean) => setScreenAgent(on))
+  ipcMain.handle('screen:syncAgent', (_e, enabled: boolean) => syncScreenAgent(enabled))
 }

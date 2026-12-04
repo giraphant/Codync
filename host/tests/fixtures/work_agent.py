@@ -18,6 +18,7 @@ ends its turn; once `release-<name>` is there the workflow ends and the agent be
 follows; `JOIN`: the workflow ends as its
 turn does, and the agent's own turn begins before that turn's end and reports after it, failing with `TURNFAILS`). `SERVE:<port>` (to such a host) runs a server on `port` the way Claude's adapter reports a background command. `LOOP` makes the same tool call six
 times, `COMMAND` starts a shell command with a long title (`LONG_COMMAND`), which the task shows as what it does.
+`CONTEXT:<used>/<size>` reports that much of its context in use (`usage_update`), as Claude's adapter does.
 A thread's question (`ask_chat`) the chat answers with `answer_thread` (`Chat: <the question>`) and `(pass)`;
 `QUIET` in it: it doesn't answer; `DECIDE`: it tries `request_decision` first (logged to `chat_decision.jsonl`)
 and answers that only the user can decide.
@@ -160,7 +161,7 @@ def task_id(title):
 
 def relayed(text):
     """What the chat says of the reports in `text`: each task's report, or why it didn't finish."""
-    reports = text.split("\n\n[Codync: these are reports", 1)[0].removeprefix("[Codync: your task ")
+    reports = text.split("\n\n[Codync: task reports, not the user", 1)[0].removeprefix("[Codync: your task ")
     parts = [part.partition("]") for part in reports.split("\n\n[Codync: your task ")]
     # Each names its task's id after its title, for tell_thread: what the chat says leaves it out.
     heads = [re.sub(r'^("[^"]*") \([^)]*\)', r"\1", head) for head, _, _ in parts]
@@ -266,6 +267,10 @@ def work(text, session):
         send({"method": "session/update", "params": {"sessionId": session, "update": {
             "sessionUpdate": "async_task_spawned", "asyncTaskId": "server", "name": "npm run dev", "taskType": "shell"}}})
         notes.append("the dev server runs")
+    context = re.search(r"CONTEXT:(\d+)/(\d+)", brief)
+    if context:
+        send({"method": "session/update", "params": {"sessionId": session, "update": {
+            "sessionUpdate": "usage_update", "used": int(context.group(1)), "size": int(context.group(2))}}})
     if "LOOP" in brief:
         for n in range(6):
             send({"method": "session/update", "params": {"sessionId": session, "update": {

@@ -24,7 +24,6 @@ import { leavingRemovesText, withJoinRemoves } from '../../lib/account-copy'
 import { useJoinRemoves, useLeaveRemoves } from '../use-join-removes'
 import { cloudStatusLine } from '../../lib/relay-copy'
 import { CodyncCloudSection } from './CodyncCloudSection'
-import { DirectComputersSection } from './DirectComputersSection'
 import { CodyncVersionRow } from './CodyncVersionRow'
 import { NameDialog, type Naming } from '../NameDialog'
 import { useTr } from '../../lib/use-language'
@@ -37,7 +36,7 @@ import { VoiceChatSettingsView } from './VoiceChatSettingsView'
 
 /**
  * Computers this app manages (itself and SSH), with their account, relay and authorized devices;
- * direct E2E connections; SSH profiles; and the account's other computers.
+ * SSH profiles; and the account's other computers.
  */
 export function ComputersView() {
   const tr = useTr()
@@ -45,7 +44,6 @@ export function ComputersView() {
   const account = useAccount()
   const sshState = useSSH()
   const cloud = useModel(app.cloud)
-  const clientOnly = window.codync.clientOnly
   const [editing, setEditing] = useState<{ profile: SSHProfile; isNew: boolean } | null>(null)
   const [removing, setRemoving] = useState<CloudComputer | null>(null)
   const removingOlder = removing !== null && cloud.isOlderCopy(removing)
@@ -65,8 +63,6 @@ export function ComputersView() {
           <ManagedComputerCard key={store.computer.id} store={store} ssh={sshState.isSSH(store.computer.id)} />
         ))}
 
-        <DirectComputersSection />
-
         <div className="settings-ssh">
           <SectionHeader title="Over SSH">
             {sshState.config?.access === 'denied' ? (
@@ -85,23 +81,21 @@ export function ComputersView() {
           <SSHConfigSuggestions add={addSSH} />
         </div>
 
-        {clientOnly ? null : <CodyncCloudSection />}
+        <CodyncCloudSection />
 
-        {clientOnly ? null : (
-          <div>
-            <SectionHeader title="Other computers in your account">
-              {account.isSignedIn ? <IconButton title="Refresh" icon="arrow.clockwise" onClick={() => void cloud.refresh()} /> : null}
-            </SectionHeader>
-            {!account.isSignedIn ? (
-              <Text as="div" size="callout" tone="secondary">{tr(`Sign in to see the other computers in your account.`)}</Text>
-            ) : others.length === 0 ? (
-              <Text as="div" size="callout" tone="secondary">{tr(`No other computers in your account yet.`)}</Text>
-            ) : null}
-            {others.map((computer) => (
-              <AccountComputerRow key={computer.computerId} computer={computer} olderCopy={cloud.isOlderCopy(computer)} onRemove={() => setRemoving(computer)} />
-            ))}
-          </div>
-        )}
+        <div>
+          <SectionHeader title="Other computers in your account">
+            {account.isSignedIn ? <IconButton title="Refresh" icon="arrow.clockwise" onClick={() => void cloud.refresh()} /> : null}
+          </SectionHeader>
+          {!account.isSignedIn ? (
+            <Text as="div" size="callout" tone="secondary">{tr(`Sign in to see the other computers in your account.`)}</Text>
+          ) : others.length === 0 ? (
+            <Text as="div" size="callout" tone="secondary">{tr(`No other computers in your account yet.`)}</Text>
+          ) : null}
+          {others.map((computer) => (
+            <AccountComputerRow key={computer.computerId} computer={computer} olderCopy={cloud.isOlderCopy(computer)} onRemove={() => setRemoving(computer)} />
+          ))}
+        </div>
       </VStack>
 
       <Sheet open={editing !== null} onClose={() => setEditing(null)} width={460}>
@@ -289,6 +283,15 @@ function ManagedComputerCard({ store, ssh: overSSH, nested = false }: { store: B
                 onChange={(days) => void store.setThreadKeepDays(days).catch((e: unknown) => store.setError(errorText(e)))}
               />
             </ValueRow>
+          ) : null,
+          // Hosts before it neither wait for a limit to reset nor send again.
+          online && store.autoResend !== undefined ? (
+            <Switch key="auto-resend" on={store.autoResend} onChange={(on) => void store.setAutoResend(on).catch((e: unknown) => store.setError(errorText(e)))}>
+              <span className="settings-stack">
+                <Text>{tr('Resend when the limit resets')}</Text>
+                <Text size="caption" tone="secondary">{tr('When every agent of a bot is out of usage, its message waits and goes out again once the first limit resets. Off: it tries the agent that recovers first.')}</Text>
+              </span>
+            </Switch>
           ) : null,
           // On macOS and Windows this computer's Codync is this app: its version and update are on the Updates page.
           // Kept while an update asked from here restarts the computer: its spinner says it's updating.

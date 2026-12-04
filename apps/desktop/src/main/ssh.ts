@@ -72,7 +72,9 @@ class SSHComputers {
   constructor(private file: string, private emit: (s: SSHState) => void, private reportStale: () => void) {
     try {
       this.profiles = JSON.parse(readFileSync(file, 'utf8')) as SSHProfile[]
-    } catch {}
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error('ssh: could not read the saved profiles', error)
+    }
   }
 
   get state(): SSHState {
@@ -423,15 +425,4 @@ export function registerSSH(getWindows: () => BrowserWindow[], reportStale: () =
   // ssh children outlive the app unless stopped.
   app.on('will-quit', () => ssh.disconnectAll())
   void ssh.connectAll()
-  return {
-    allowedOrigins: () => {
-      const origins = new Set<string>()
-      for (const a of ssh.state.attachments) {
-        try {
-          origins.add(new URL(a.baseURL).origin)
-        } catch {}
-      }
-      return origins
-    },
-  }
 }

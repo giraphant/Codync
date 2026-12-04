@@ -28,8 +28,14 @@ internal fun AppStore.stopWork(botId: String, taskId: String) = changeWork("stop
 /** A stopped or failed task goes back to waiting, last. */
 internal fun AppStore.retryWork(botId: String, taskId: String) = changeWork("retryWork", botId, taskId)
 
-/** Starts [taskId] now in the place of the working task [insteadOf], which returns to the front and starts again later. */
-internal fun AppStore.workCutIn(botId: String, taskId: String, insteadOf: String) =
+/** A task the usage guard holds starts now beside what runs, or waits first for a seat; nothing gives way to it. */
+internal fun AppStore.workStartAnyway(botId: String, taskId: String) = changeWork("workStartAnyway", botId, taskId)
+
+/**
+ * Starts [taskId] now in the place of the working task [insteadOf], which returns to the front and starts again later
+ * (none: the host picks the one that started last).
+ */
+internal fun AppStore.workCutIn(botId: String, taskId: String, insteadOf: String? = null) =
     command("workCutIn", body("botId" to botId, "taskId" to taskId, "insteadOf" to insteadOf), workKey(botId))
 
 private fun AppStore.changeWork(method: String, botId: String, taskId: String) =
@@ -88,6 +94,16 @@ internal fun AppStore.setThreadModel(botId: String, taskId: String, model: Threa
     }
 
 /**
+ * Names [botId]'s task [taskId] [title] (`renameWork`); sync brings a recent row with it, an older thread's is named here,
+ * and a refusal shows as the app's error.
+ */
+internal fun AppStore.renameWork(botId: String, taskId: String, title: String) =
+    action("renameWork:$botId/$taskId") {
+        callHost("renameWork", buildJsonObject { put("botId", botId); put("taskId", taskId); put("title", title) })
+        mutableState.update { it.copy(olderThreads = it.olderThreads?.retitle(botId, taskId, title)) }
+    }
+
+/**
  * What the last thread without a bot started on here (`lastPlainThread`), for the next one to start on; null when there
  * was none or it can't run now. A host before it doesn't know the call: the app's own default then.
  */
@@ -95,6 +111,11 @@ internal suspend fun AppStore.lastPlainThread(): ThreadSetup? =
     try { ThreadSetup.decode((callHost("lastPlainThread", buildJsonObject {}) as? JsonObject)?.get("setup")) }
     catch (cancelled: CancellationException) { throw cancelled }
     catch (_: Exception) { null }
+
+/** [botId]'s task [taskId] drops the pick of its own and runs on its bot's agent, login and model again (`setThreadModel`
+ *  with `follow`, Follow the bot); sync brings its row with it. */
+internal fun AppStore.followBot(botId: String, taskId: String) =
+    command("setThreadModel", buildJsonObject { put("botId", botId); put("taskId", taskId); put("follow", true) }, threadModelKey(botId, taskId))
 
 /** Busy while [botId]'s task [taskId] is being switched to another model. */
 internal fun threadModelKey(botId: String, taskId: String) = "threadModel:$botId/$taskId"

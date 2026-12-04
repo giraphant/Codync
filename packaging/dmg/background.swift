@@ -37,15 +37,12 @@ func render(scale: CGFloat) -> NSBitmapImageRep {
     head.lineJoinStyle = .round
     head.stroke()
 
-    let appName = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "Codync"
-    let subtitle = CommandLine.arguments.count > 3 ? CommandLine.arguments[3] : "Then open \(appName). It sets up everything else."
-
-    let title = NSAttributedString(string: "Drag \(appName) to Applications", attributes: [
+    let title = NSAttributedString(string: "Drag Codync to Applications", attributes: [
         .font: NSFont.systemFont(ofSize: 17, weight: .semibold),
         .foregroundColor: NSColor(white: 0.15, alpha: 1),
     ])
     title.draw(at: NSPoint(x: (size.width - title.size().width) / 2, y: size.height - 72))
-    let hint = NSAttributedString(string: subtitle, attributes: [
+    let hint = NSAttributedString(string: "Then open Codync. It sets up everything else.", attributes: [
         .font: NSFont.systemFont(ofSize: 12),
         .foregroundColor: NSColor(white: 0.45, alpha: 1),
     ])

@@ -39,7 +39,6 @@ const bridge: CodyncBridge = {
   appScheme: 'codync',
   hostPort: 19222,
   appVersion: version,
-  clientOnly: false,
   computerName: macBook.name,
   openedAtLogin: false,
   // Opens the group at launch, like the website's screenshot.
@@ -69,21 +68,6 @@ const bridge: CodyncBridge = {
       return () => {}
     },
     onPresence: none,
-  },
-  direct: {
-    state: async () => ({ computers: [], pairing: { kind: 'idle' } }),
-    onChange: none,
-    pair: async () => ({ ok: false, message: DEMO_UNAVAILABLE }),
-    cancelPair() {},
-    remove: async () => {},
-    updateUrls: async () => null,
-    updateMeta: async () => {},
-    reconnect() {},
-    call: async () => { throw { status: 503, message: DEMO_UNAVAILABLE } },
-    stream: (_c, _p, _d, onEnd) => {
-      onEnd({ status: 503, message: DEMO_UNAVAILABLE })
-      return () => {}
-    },
   },
   account: {
     state: async () => account,
@@ -145,10 +129,12 @@ const bridge: CodyncBridge = {
     onAttended: none,
     reportError() {},
     openExternal: (url) => void window.open(url, '_blank', 'noopener'),
+    // eslint-disable-next-line no-restricted-syntax -- the demo has nothing to report a refused copy to
     copy: (text) => void navigator.clipboard?.writeText(text).catch(() => {}),
     remoteKeyboard: none,
     pickFiles: async () => [],
     pickExport: async () => null,
+    saveExport: async () => null,
     readClipboardFiles: async () => [],
     setTraySummary() {},
     showWindow() {},
@@ -165,8 +151,6 @@ const bridge: CodyncBridge = {
     screenAgentState: async () => ({ available: false, needsApproval: false, registered: false }),
     setScreenAgent: unavailable,
     syncScreenAgent: async () => ({ needsApproval: false }),
-    clientOnlyConfig: async () => ({ active: false, persisted: false, source: 'default' }),
-    setClientOnly: async () => ({ active: false, persisted: false, source: 'default' }),
   },
 }
 
@@ -180,6 +164,7 @@ try {
   localStorage.setItem('githubStarAsk', JSON.stringify({ kind: 'done' }))
   localStorage.setItem('kofiAsk', JSON.stringify({ asked: 3, day: 0 }))
   localStorage.setItem('whatsNewSeen', JSON.stringify(version))
+// eslint-disable-next-line no-restricted-syntax -- the demo runs without storage too
 } catch {}
 
 // The dark palette everywhere (vite.demo.config.ts does the same for the CSS).

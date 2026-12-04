@@ -1,38 +1,21 @@
-import { useState, type ReactElement } from 'react'
+import type { ReactElement } from 'react'
 import { fill } from '@shared/fill'
 import { CharacterAvatar, type Mood } from '../components/Avatar'
 import { Button } from '../components/Controls'
 import { Icon } from '../components/Icon'
-import { HStack } from '../components/Stack'
 import { Text } from '../components/Text'
 import { useTr } from '../lib/use-language'
 import { palette, rgbHex, useDark } from '../lib/theme'
 import { useApp } from '../store/context'
-import { PairRemoteSheet } from './settings/PairRemoteSheet'
 
 const isMac = window.codync.platform === 'darwin'
 
 /** What stands between this computer and the chat, with the one action that fixes it. */
-export function HostStateView({ compact = false, onManageConnections }: { compact?: boolean; onManageConnections?: () => void }) {
+export function HostStateView({ compact = false }: { compact?: boolean }) {
   const tr = useTr()
   const app = useApp()
-  const [pairOpen, setPairOpen] = useState(false)
   const state = app.host.state
   switch (state.kind) {
-    case 'disabled':
-      return (
-        <>
-          <EmptyState
-            compact={compact}
-            icon="wifi"
-            title="Client-only mode"
-            message="Local host, telemetry, auto-updates and cloud sign-in are disabled. Pair a remote computer over LAN or Tailscale to begin."
-            action={['Pair remote computer', () => setPairOpen(true)]}
-            secondaryAction={!compact && onManageConnections ? ['Open connections & settings', onManageConnections] : undefined}
-          />
-          <PairRemoteSheet open={pairOpen} onClose={() => setPairOpen(false)} />
-        </>
-      )
     case 'notInstalled':
       return <EmptyState compact={compact} icon={<HostBot compact={compact} mood="idle" />} title={tr('Set up this {device}').replaceAll('{device}', () => isMac ? tr('Mac') : tr('computer'))} message={tr('Codync runs your coding agents through the host, a small background service on this {device}.').replaceAll('{device}', () => isMac ? tr('Mac') : tr('computer'))} action={['Install host', () => window.codync.host.install()]} />
     case 'missingBinary':
@@ -71,26 +54,17 @@ function HostBot({ compact, mood }: { compact: boolean; mood: Mood }) {
 }
 
 /** A quiet placeholder for an empty screen: icon (an SF Symbol name or artwork), title, an optional line of help and an optional action. */
-export function EmptyState({ icon, title, message, action, secondaryAction, compact = false }: { icon: string | ReactElement; title: string; message?: string; action?: [string, () => void]; secondaryAction?: [string, () => void]; compact?: boolean }) {
+export function EmptyState({ icon, title, message, action, compact = false }: { icon: string | ReactElement; title: string; message?: string; action?: [string, () => void]; compact?: boolean }) {
   const tr = useTr()
   return (
     <div className={`empty-state ${compact ? 'local-recovery' : ''}`}>
       {typeof icon === 'string' ? <Icon name={icon} size={compact ? 22 : 36} weight="light" color="var(--tertiary)" /> : icon}
       <Text as="div" size={compact ? 'callout' : 'title3'} weight="semibold" tone="text">{tr(title)}</Text>
       {message ? <Text as="div" size="callout" tone="secondary" className="empty-state-message">{tr(message)}</Text> : null}
-      {action || secondaryAction ? (
-        <HStack gap={10} className="empty-state-action">
-          {action ? (
-            <Button kind={compact ? 'secondary' : 'primary'} onClick={action[1]}>
-              {action[0]}
-            </Button>
-          ) : null}
-          {secondaryAction ? (
-            <Button kind="secondary" onClick={secondaryAction[1]}>
-              {secondaryAction[0]}
-            </Button>
-          ) : null}
-        </HStack>
+      {action ? (
+        <Button kind={compact ? 'secondary' : 'primary'} onClick={action[1]} className="empty-state-action">
+          {action[0]}
+        </Button>
       ) : null}
     </div>
   )

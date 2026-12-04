@@ -120,6 +120,9 @@ pub(crate) fn owe_switch(hub: &Hub, from: &BotConfig, to: &BotConfig, session: O
     }
     if !resume {
         hub.store.set_session(&to.id, None)?;
+        // Its new conversation starts empty: the header's ring goes until its agent reports again (as
+        // `Actor::set_session` does for a running thread).
+        crate::chat::work::context_use::forget(hub, &to.id);
     }
     Ok(())
 }
@@ -226,6 +229,20 @@ impl Actor {
         let Some((from, session)) = self.relay.recap.clone() else { return };
         let login = Some(fallback::login::of(&self.cfg));
         keep(&self.hub, &self.base.id, &Owed { line: None, change: Some(change), from, session, login, resume: false });
+    }
+
+    /// A rewind (`rewind`): the session was let go, so the next message carries a recap of the chat as it stands now,
+    /// told as a rewind, on the agent the bot is on. Not from a session: its summary holds what was taken back.
+    pub(in crate::agent::bot) fn owe_rewind(&mut self) {
+        let login = Some(fallback::login::of(&self.cfg));
+        let from = self.cfg.backend.clone();
+        let owed = Owed { line: None, change: Some(Change::Rewind), from, session: None, login, resume: false };
+        keep(&self.hub, &self.base.id, &owed);
+    }
+
+    /// A rewind's recap is still owed: the next message's new session hears the chat as it stands from it.
+    pub(in crate::agent::bot) fn rewind_owed(&self) -> bool {
+        self.owed().is_some_and(|owed| owed.change == Some(Change::Rewind))
     }
 
     /// The user's switch stops being pending: handed off with what `carry_in` put on its line once the prompt went

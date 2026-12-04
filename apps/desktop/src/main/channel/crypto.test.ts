@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { b64url, deviceHello, FrameCodec, openFrame, pairCheckCode, privateKey, rawPublic, sasCommit, sealFrame, unb64url } from './crypto.ts'
+import { b64url, deviceHello, FrameCodec, openFrame, privateKey, rawPublic, sasCommit, sealFrame, unb64url } from './crypto.ts'
 
 const vectors = JSON.parse(readFileSync(new URL('../../../../../docs/reference/fixtures/remote-relay-vectors.json', import.meta.url), 'utf8'))
-const { keys, handshake: hs, frames, sas, pairCheck } = vectors
+const { keys, handshake: hs, frames, sas } = vectors
 const device = { key: privateKey('ed25519', unb64url(keys.deviceSignSeed)), pub: unb64url(keys.deviceSignPub) }
 const channelKeys = { d2h: unb64url(hs.kD2H), h2d: unb64url(hs.kH2D) }
 
@@ -13,16 +13,9 @@ test('the hello and the channel keys match the protocol vectors', () => {
   const d = deviceHello(device, unb64url(keys.hostSignPub), privateKey('x25519', unb64url(hs.deviceEphPriv)), unb64url(hs.n))
   assert.equal(d.hello.ek, hs.deviceEphPub)
   assert.equal(d.hello.sig, hs.hs1Sig)
-  assert.equal('pair' in d.hello, false)
   const derived = d.finish({ ek: hs.hostEphPub, sig: hs.hs2Sig })
   assert.equal(b64url(derived.d2h), hs.kD2H)
   assert.equal(b64url(derived.h2d), hs.kH2D)
-})
-
-test('pairing hello sets pair: true while keeping the exact hs1 signature', () => {
-  const d = deviceHello(device, unb64url(keys.hostSignPub), privateKey('x25519', unb64url(hs.deviceEphPriv)), unb64url(hs.n), true)
-  assert.equal(d.hello.pair, true)
-  assert.equal(d.hello.sig, hs.hs1Sig)
 })
 
 test('a welcome another key signed is refused', () => {
@@ -59,8 +52,4 @@ test('a long message goes in 256 KiB chunks and comes back whole', () => {
 
 test('the access request commit matches the protocol vectors', () => {
   assert.equal(b64url(sasCommit(device.pub, unb64url(sas.deviceNonce))), sas.commit)
-})
-
-test('the 6-digit pairing check code matches the protocol vectors', () => {
-  assert.equal(pairCheckCode(device.pub, unb64url(keys.hostSignPub)), pairCheck.code)
 })

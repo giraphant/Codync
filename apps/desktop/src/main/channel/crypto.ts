@@ -36,21 +36,12 @@ export interface ChannelKeys {
 }
 
 /** §6.2 device side: `hello` to send, then `finish(welcome)` checks the computer's signature and derives the keys. */
-export function deviceHello(
-  device: DeviceKey,
-  hostSignPub: Uint8Array,
-  eph: KeyObject = generateKeyPairSync('x25519').privateKey,
-  n: Buffer = randomBytes(32),
-  pair = false,
-) {
+export function deviceHello(device: DeviceKey, hostSignPub: Uint8Array, eph: KeyObject = generateKeyPairSync('x25519').privateKey, n: Buffer = randomBytes(32)) {
   const cid = computerIdRaw(hostSignPub)
   const ekD = rawPublic(eph)
   const sig = sign(null, Buffer.concat([text('codync/hs1/v1'), cid, device.pub, ekD, n]), device.key)
-  const hello = pair
-    ? { t: 'hello' as const, v: 1 as const, dk: b64url(device.pub), ek: b64url(ekD), n: b64url(n), sig: b64url(sig), pair: true as const }
-    : { t: 'hello' as const, v: 1 as const, dk: b64url(device.pub), ek: b64url(ekD), n: b64url(n), sig: b64url(sig) }
   return {
-    hello,
+    hello: { t: 'hello', v: 1, dk: b64url(device.pub), ek: b64url(ekD), n: b64url(n), sig: b64url(sig) },
     finish(welcome: { ek: string; sig: string }): ChannelKeys {
       const ekH = unb64url(welcome.ek)
       const th = createHash('sha256').update(Buffer.concat([text('codync/hs2/v1'), cid, device.pub, ekD, n, ekH])).digest()
@@ -65,12 +56,6 @@ export function deviceHello(
 
 /** §4.2 B: what the device commits to before the computer shows its half of the code. */
 export const sasCommit = (dk: Uint8Array, nD: Uint8Array) => createHash('sha256').update(Buffer.concat([text('codync/sascommit/v1'), dk, nD])).digest()
-
-/** 6-digit code shown on both the pairing device and an unowned computer while the computer asks to approve. */
-export function pairCheckCode(dk: Uint8Array, hostSignPub: Uint8Array): string {
-  const hash = createHash('sha256').update(Buffer.concat([text('codync/pair-check/v1'), dk, hostSignPub])).digest()
-  return String(hash.readUInt32BE(0) % 1_000_000).padStart(6, '0')
-}
 
 // ---- frames (§6.3) ----
 

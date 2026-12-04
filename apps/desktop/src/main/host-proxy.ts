@@ -17,14 +17,8 @@ function isLoopback(url: string) {
   }
 }
 
-let isAllowedLoopback: ((url: string) => boolean) | null = null
-
-function allowedTarget(url: string) {
-  return isLoopback(url) && (!isAllowedLoopback || isAllowedLoopback(url))
-}
-
 async function call(baseURL: string, token: string, method: string, body: unknown, timeoutMs: number): Promise<unknown> {
-  if (!allowedTarget(baseURL)) throw { status: 0, message: 'Not an allowed loopback host.' } satisfies CallError
+  if (!isLoopback(baseURL)) throw { status: 0, message: 'Not a loopback host.' } satisfies CallError
   let res: Response
   try {
     res = await fetch(`${baseURL}/api/${method}`, {
@@ -41,6 +35,7 @@ async function call(baseURL: string, token: string, method: string, body: unknow
     let message = `Host error ${res.status}`
     try {
       message = (JSON.parse(text) as { error?: string }).error ?? message
+    // eslint-disable-next-line no-restricted-syntax -- a body that isn't JSON keeps the status as the message
     } catch {}
     throw { status: res.status, message } satisfies CallError
   }
@@ -79,7 +74,7 @@ function stream(sender: WebContents, id: string, url: string, token: string) {
       idle = setTimeout(() => controller.abort(), 45_000)
     }
     try {
-      if (!allowedTarget(url)) throw { status: 0, message: 'Not an allowed loopback host.' }
+      if (!isLoopback(url)) throw { status: 0, message: 'Not a loopback host.' }
       arm()
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
@@ -114,8 +109,7 @@ function stream(sender: WebContents, id: string, url: string, token: string) {
   })()
 }
 
-export function registerHostProxy(options?: { isAllowed?: (url: string) => boolean }) {
-  isAllowedLoopback = options?.isAllowed ?? null
+export function registerHostProxy() {
   ipcMain.handle('host:call', (_e, baseURL: string, token: string, method: string, body: unknown, timeoutMs: number) =>
     call(baseURL, token, method, body, timeoutMs).then(
       (value) => ({ ok: true, value }),

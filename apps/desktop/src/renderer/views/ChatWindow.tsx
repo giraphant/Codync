@@ -21,7 +21,9 @@ import { chatsDot, threadsDot } from '../lib/notification-dot'
 import { limitSectionName, sectionName } from '../lib/roster-sections'
 import { useApp, StoreContext } from '../store/context'
 import { analytics } from '../store/analytics'
-import { refKey, sameRef, parseRef, type AppModel, type BotRef } from '../store/app-model'
+import { errorText } from '../lib/error-text'
+import { refKey, sameRef, parseRef, type BotRef } from '../lib/bot-ref'
+import type { AppModel } from '../store/app-model'
 import type { BotStore } from '../store/bot-store'
 import { useComputerRoster } from '../store/computer-roster'
 import { withOlderThreads } from '../store/older-threads'
@@ -68,7 +70,6 @@ import { useTraySummary } from './tray-summary'
 import { useIslandSummary } from './island-summary'
 import { useSSH, useSSHAttachments } from './settings/ssh-model'
 import { useCloudAttachments } from '../store/cloud-attachments'
-import { useDirect, useDirectAttachments } from '../store/direct-attachments'
 import './chat-window.css'
 import './sidebar-header.css'
 import { useTr } from '../lib/use-language'
@@ -90,22 +91,15 @@ function alertWorkflow(c: Extract<WindowCommand, { kind: 'openAlert' }>) {
 export function ChatWindow() {
   const tr = useTr()
   const app = useApp()
-  const clientOnly = window.codync.clientOnly
   const welcome = useWelcomeGate()
   const [accessSetup, setAccessSetup] = usePref(prefs.computerAccessSetup)
   const [showAccess, setShowAccess] = useState(false)
   const [confirmReset, setConfirmReset] = useState(false)
   const [upToDate, setUpToDate] = useState(false)
-  const [browseClientOnly, setBrowseClientOnly] = useState(false)
   useSSHAttachments(app)
   useCloudAttachments(app)
-  useDirectAttachments(app)
   const ssh = useSSH()
-  const direct = useDirect()
-  const welcomeShown = !clientOnly && welcome.shown
-  const needsAccess = !clientOnly && accessSetup === null
-  const hasAnyConnection = shouldShowChat(app.host.state.kind, app.computers.length, ssh.state, direct.state.computers.length)
-  const showsChat = hasAnyConnection || (clientOnly && browseClientOnly)
+  const showsChat = shouldShowChat(app.host.state.kind, app.computers.length, ssh.state)
   const finishAccess = (ready: boolean, onboarding: boolean) => {
     setAccessSetup(ready ? 'ready' : 'later')
     analytics.track({ event: 'computer_access_finished', ready, onboarding })
@@ -116,13 +110,11 @@ export function ChatWindow() {
       window.codync.app.onCommand((c: WindowCommand) => {
         switch (c.kind) {
           case 'computerAccess':
-            if (!clientOnly) setShowAccess(true)
-            return
+            return setShowAccess(true)
           case 'confirmReset':
             return setConfirmReset(true)
           case 'upToDate':
-            if (!clientOnly) setUpToDate(true)
-            return
+            return setUpToDate(true)
           case 'reviewApprovals':
             return app.reviewApprovals()
           case 'setTextSize':
@@ -165,7 +157,7 @@ export function ChatWindow() {
           }
         }
       }),
-    [app, clientOnly],
+    [app],
   )
 
   const approval = app.currentApproval
@@ -173,19 +165,19 @@ export function ChatWindow() {
     <div className="chat-window">
       <Summaries />
       <RefreshIndicator />
-      {!welcomeShown ? (
-        needsAccess ? (
+      {!welcome.shown ? (
+        accessSetup === null ? (
           <AccessOnboarding onContinue={(ready) => finishAccess(ready, true)} onBack={welcome.back} />
         ) : showsChat ? (
-          <ChatSplitView initialPage={browseClientOnly && !hasAnyConnection ? 'computers' : undefined} />
+          <ChatSplitView />
         ) : (
-          <HostStateView onManageConnections={clientOnly ? () => setBrowseClientOnly(true) : undefined} />
+          <HostStateView />
         )
       ) : (
         <AccountWelcomeView onContinue={welcome.finish} />
       )}
-      {!welcomeShown && !needsAccess && showsChat ? null : <div className="window-drag drag" />}
-      <MainPrompts ready={!welcomeShown && !needsAccess} />
+      {!welcome.shown && accessSetup !== null && showsChat ? null : <div className="window-drag drag" />}
+      <MainPrompts ready={!welcome.shown && accessSetup !== null} />
       <Sheet open={showAccess} onClose={() => setShowAccess(false)} width={660} height={Math.min(820, window.innerHeight - 80)}>
         <ModalHeader icon="hand.raised" title={tr(`Computer access`)} />
         <ComputerAccessView onContinue={(ready) => { finishAccess(ready, false); setShowAccess(false) }} />
@@ -233,17 +225,15 @@ interface CreateTarget {
   computerId: string
 }
 
-function ChatSplitView({ initialPage }: { initialPage?: AppPage }) {
+function ChatSplitView() {
   const tr = useTr()
   const app = useApp()
   const ssh = useSSH()
-  const direct = useDirect()
   const connecting = ssh.state.profiles.some((p) => isSSHConnecting(ssh.status(p.id))) || [...app.stores.values()].some((s) => s.shownConnection.kind === 'connecting')
   const [listHidden, setListHidden] = usePref(prefs.listHidden)
   const [botsByComputer, setBotsByComputer] = usePref(prefs.botsByComputer)
   const [botsByStatus, setBotsByStatus] = usePref(prefs.botsByStatus)
   const [threadsGroup, setThreadsGroup] = usePref(prefs.threadsGroup)
-  const [threadsByStatus, setThreadsByStatus] = usePref(prefs.threadsByStatus)
   const [threadsByActivity, setThreadsByActivity] = usePref(prefs.threadsByActivity)
   const [sidebarWidth, setSidebarWidth] = usePref(prefs.sidebarWidth)
   const [hidden, setHidden] = usePref(prefs.hiddenComputers)
@@ -258,7 +248,7 @@ function ChatSplitView({ initialPage }: { initialPage?: AppPage }) {
   const [editing, setEditing] = useState<EditTarget | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<BotTarget | null>(null)
   const [newSessionBot, setNewSessionBot] = useState<BotTarget | null>(null)
-  const [page, setPage] = useState<AppPage>(initialPage ?? 'bots')
+  const [page, setPage] = useState<AppPage>('bots')
   // The Settings entry's page. Computers, Network and Usage have entries of their own.
   const [settingsPage, setSettingsPage] = useState<SettingsPage>('general')
   const openVoiceSettings = useCallback(() => {
@@ -394,7 +384,7 @@ function ChatSplitView({ initialPage }: { initialPage?: AppPage }) {
         if (c.kind === 'search') setSearching(true)
         // Without a conversation in sight there is nothing to find in: ⌘F searches the bots instead.
         if (c.kind === 'find') page === 'bots' && app.selection ? find.open() : setSearching(true)
-        if (c.kind === 'networkSettings' && !window.codync.clientOnly) setPage('network')
+        if (c.kind === 'networkSettings') setPage('network')
         if (c.kind === 'toggleSidebar') setListHidden(!prefs.listHidden.get())
         // The window's own handler selects the bot; its chat is on the Bots page.
         if (c.kind === 'openBot') setPage('bots')
@@ -458,7 +448,8 @@ function ChatSplitView({ initialPage }: { initialPage?: AppPage }) {
   // One plain list. The lead stays in sight: no hide.
   const botActions = (bot: Bot, store: BotStore): MenuItem[] => [
     { title: bot.pinned ? 'Unpin' : 'Pin', icon: 'pin', action: () => store.setPinned(bot, !bot.pinned) },
-    ...moveToSectionItems(bot, store, setNaming),
+    // Merged, a section shows once for every computer, so any bot can join it.
+    ...moveToSectionItems(bot, store, setNaming, roster.merged ? roster.sections.flatMap((s) => [...s.store.bots.values()]) : undefined),
     { title: 'Mark as Read', icon: 'bell.badge', action: () => store.markAllRead(bot.id) },
     { title: 'Edit Profile…', icon: 'square.and.pencil', action: () => setEditing({ id: crypto.randomUUID(), draft: draftOf(bot), store }) },
     { title: 'Copy conversation ID', icon: 'square.on.square', action: () => window.codync.app.copy(bot.id) },
@@ -507,7 +498,7 @@ function ChatSplitView({ initialPage }: { initialPage?: AppPage }) {
         <ChatView key={refKey(selected)} botId={selected.botId} />
       </StoreContext.Provider>
     )
-  } else if (!onlineStores.length && (ssh.state.profiles.length || direct.state.computers.length)) {
+  } else if (!onlineStores.length && ssh.state.profiles.length) {
     detail = <StartupRecovery manage={() => setPage('computers')} />
   } else {
     detail = (
@@ -557,14 +548,13 @@ function ChatSplitView({ initialPage }: { initialPage?: AppPage }) {
   // How the list shown is laid out, each list its own choice: the Threads list one grouping at a time.
   const layOut = (option: 'folder' | 'bot' | 'computer' | 'status', on: boolean) => {
     analytics.track({ event: 'list_layout_changed', list: page === 'threads' ? 'threads' : 'bots', option, on })
-    if (page === 'threads') setThreadsGroup(on && option !== 'status' ? option : 'none')
+    if (page === 'threads') setThreadsGroup(on ? option : 'none')
     else if (option === 'status') setBotsByStatus(on)
     else setBotsByComputer(on)
   }
-  const sortThreads = (option: 'status' | 'activity', on: boolean) => {
-    analytics.track({ event: 'list_layout_changed', list: 'threads', option, on })
-    if (option === 'status') setThreadsByStatus(on)
-    else setThreadsByActivity(on)
+  const sortThreads = (on: boolean) => {
+    analytics.track({ event: 'list_layout_changed', list: 'threads', option: 'activity', on })
+    setThreadsByActivity(on)
   }
   // The computers shown that can move a bot with a new message to the top (hosts before 2.45.1 can't): theirs to
   // keep, so the choice reaches every device, unlike the two above.
@@ -572,17 +562,26 @@ function ChatSplitView({ initialPage }: { initialPage?: AppPage }) {
     ? [...shown].flatMap((id) => app.store(id) ?? []).filter((s) => s.autoOrder != null && s.shownConnection.kind === 'online')
     : []
   const byActivity = ordering.length > 0 && ordering.every((s) => s.autoOrder)
+  // The computers shown that keep *Show bot threads' status* (hosts before it don't): theirs to keep, for the account.
+  const statusKeepers = page === 'threads'
+    ? [...shown].flatMap((id) => app.store(id) ?? []).filter((s) => s.botThreadStatus != null && s.shownConnection.kind === 'online')
+    : []
+  const botStatus = statusKeepers.length > 0 && statusKeepers.every((s) => s.botThreadStatus)
   const listOptions: MenuItem[] = [
     ...(page === 'threads'
       ? [
-          ...(['folder', 'bot', 'computer'] as const).map((by) => ({ title: ({ folder: 'Group by folder', bot: 'Group by bot', computer: 'Group by computer' } as const)[by], selected: threadsGroup === by, keepsOpen: true, action: () => layOut(by, threadsGroup !== by) })),
+          ...(['folder', 'bot', 'computer', 'status'] as const).map((by) => ({ title: ({ folder: 'Group by folder', bot: 'Group by bot', computer: 'Group by computer', status: 'Group by status' } as const)[by], selected: threadsGroup === by, keepsOpen: true, action: () => layOut(by, threadsGroup !== by) })),
           // Beside the grouping: how the rows of each group are ordered.
-          { title: 'Sort by status', divider: true, selected: threadsByStatus, keepsOpen: true, action: () => sortThreads('status', !threadsByStatus) },
-          { title: 'Sort by last active', selected: threadsByActivity, keepsOpen: true, action: () => sortThreads('activity', !threadsByActivity) },
+          { title: 'Sort by last active', divider: true, selected: threadsByActivity, keepsOpen: true, action: () => sortThreads(!threadsByActivity) },
+          ...(statusKeepers.length ? [{
+            title: "Show bot threads' status", detail: "Working, needs-you and failed marks on threads your bots started",
+            divider: true, selected: botStatus, keepsOpen: true,
+            action: () => { for (const store of statusKeepers) void store.setBotThreadStatus(!botStatus).catch((e: unknown) => store.setError(errorText(e))) },
+          }] : []),
         ]
       : page !== 'bots' ? [] : [
           { title: 'Group by computer', selected: botsByComputer, keepsOpen: true, action: () => layOut('computer', !botsByComputer) },
-          { title: 'Sort by status', selected: botsByStatus, keepsOpen: true, action: () => layOut('status', !botsByStatus) },
+          { title: 'Group by status', selected: botsByStatus, keepsOpen: true, action: () => layOut('status', !botsByStatus) },
         ]),
     ...(ordering.length ? [{
       title: 'Sort by last active', selected: byActivity, keepsOpen: true,
@@ -593,7 +592,7 @@ function ChatSplitView({ initialPage }: { initialPage?: AppPage }) {
     }] : []),
   ]
   // Grouping or sorting the list another way slides its rows to their new places.
-  useListFlip(sidebar, page, page === 'threads' ? `${threadsGroup}/${threadsByStatus}/${threadsByActivity}` : `${botsByComputer}/${botsByStatus}/${byActivity}`)
+  useListFlip(sidebar, page, page === 'threads' ? `${threadsGroup}/${threadsByActivity}/${botStatus}` : `${botsByComputer}/${botsByStatus}/${byActivity}`)
   const settingsPages: Partial<Record<AppPage, SettingsPage>> = { computers: 'computers', network: 'network', usage: 'usage', settings: settingsPage }
   return (
     <OpenExtensions.Provider value={openExtensions}>
@@ -646,7 +645,14 @@ function ChatSplitView({ initialPage }: { initialPage?: AppPage }) {
                 </div>
               ) : (
                 <div className="roster">
-                  <ThreadList roster={threadRoster} picked={picked} pick={setPicked} start={startThread} openChat={(ref) => { app.select(ref); setPage('bots') }} />
+                  <ThreadList
+                    roster={threadRoster}
+                    picked={picked}
+                    pick={setPicked}
+                    start={startThread}
+                    openChat={(ref) => { app.select(ref); setPage('bots') }}
+                    editBot={(of) => setEditing({ id: crypto.randomUUID(), draft: draftOf(of.bot), store: of.store })}
+                  />
                 </div>
               )}
             </div>

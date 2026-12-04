@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 const require = createRequire(import.meta.url)
 const dev = require('../../tools/dev-builder.cjs')
-const clientOnly = require('../../tools/client-only-builder.cjs')
 const { AppInfo } = require('app-builder-lib/out/appInfo')
 const { getWindowsInstallationDirName, getWindowsInstallationAppPackageName } = require('app-builder-lib/out/targets/targetUtil')
 const { parse } = require('yaml')
@@ -25,7 +22,7 @@ test('Linux packages and Windows installation resources have separate developmen
 })
 
 test('macOS packaging declares local network access', () => {
-  for (const config of [prod, dev, clientOnly]) assert.ok(config.mac.extendInfo.NSLocalNetworkUsageDescription)
+  for (const config of [prod, dev]) assert.ok(config.mac.extendInfo.NSLocalNetworkUsageDescription)
 })
 
 test('development packaging registers only development callbacks and background helpers', () => {
@@ -41,32 +38,4 @@ test('development packaging registers only development callbacks and background 
   assert.ok(dev.win.extraResources.some((f: { to: string }) => f.to === 'codync-dev-hostw.exe'))
   assert.ok(!dev.win.extraResources.some((f: { to: string }) => f.to === 'codync-hostw.exe'))
   assert.equal(dev.linux.executableName, 'codync-dev')
-})
-
-test('client-only macOS packaging builds Codync Solo and physically excludes host, screen, cloud publish, and leaked binaries', async (t) => {
-  assert.equal(clientOnly.appId, 'com.pokai.Codync.solo')
-  assert.equal(clientOnly.productName, 'Codync Solo')
-  assert.equal(clientOnly.extraMetadata.name, 'codync-solo')
-  assert.equal(clientOnly.extraMetadata.productName, 'Codync Solo')
-  assert.equal(clientOnly.mac.artifactName, 'Codync-Solo-${arch}.${ext}')
-  assert.equal(clientOnly.dmg.artifactName, 'Codync-Solo-${arch}.dmg')
-  assert.equal(clientOnly.publish, null)
-  assert.equal(clientOnly.mac.notarize, false)
-  assert.deepEqual(clientOnly.mac.extraResources, [])
-  assert.deepEqual(clientOnly.mac.extraFiles, [])
-  assert.deepEqual(clientOnly.protocols, [{ name: 'Codync Solo', schemes: ['codync'] }])
-  assert.deepEqual(clientOnly.extraResources.map((f: { to: string }) => f.to), ['account-config.json', 'tray'])
-
-  const outDir = mkdtempSync(join(tmpdir(), 'codync-solo-pack-'))
-  t.after(() => rmSync(outDir, { recursive: true, force: true }))
-  mkdirSync(join(outDir, 'Codync Solo.app/Contents/Resources/tray'), { recursive: true })
-  writeFileSync(join(outDir, 'Codync Solo.app/Contents/Resources/account-config.json'), '{}')
-  await assert.doesNotReject(clientOnly.afterPack({ appOutDir: outDir }))
-
-  writeFileSync(join(outDir, 'Codync Solo.app/Contents/Resources/codync-host'), 'binary')
-  await assert.rejects(clientOnly.afterPack({ appOutDir: outDir }), /must not contain host or screen binaries/)
-  rmSync(join(outDir, 'Codync Solo.app/Contents/Resources/codync-host'))
-
-  mkdirSync(join(outDir, 'Codync Solo.app/Contents/Library/LoginItems/CodyncScreen.app'), { recursive: true })
-  await assert.rejects(clientOnly.afterPack({ appOutDir: outDir }), /must not contain host or screen binaries/)
 })

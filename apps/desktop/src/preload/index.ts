@@ -3,7 +3,7 @@ import { sshBridge } from './ssh'
 import type { CallError, CodyncBridge, HostSnapshot, TraySummary, WindowCommand } from '../shared/ipc'
 
 let streamId = 0
-const streams = new Map<string, { closeChannel: 'host:stream:close' | 'channel:stream:close' | 'direct:stream:close'; onData: (line: string) => void; onEnd: (error: CallError | null) => void }>()
+const streams = new Map<string, { onData: (line: string) => void; onEnd: (error: CallError | null) => void }>()
 
 ipcRenderer.on('host:stream:data', (_e, id: string, line: string) => streams.get(id)?.onData(line))
 ipcRenderer.on('host:stream:end', (_e, id: string, error: CallError | null) => {
@@ -13,7 +13,7 @@ ipcRenderer.on('host:stream:end', (_e, id: string, error: CallError | null) => {
 })
 // A page that goes (a reload, its window closing) closes its streams: the next page numbers its own from 1 again.
 window.addEventListener('pagehide', () => {
-  for (const [id, s] of streams) ipcRenderer.send(s.closeChannel, id)
+  for (const id of streams.keys()) ipcRenderer.send('host:stream:close', id)
   streams.clear()
 })
 
@@ -33,6 +33,7 @@ if (devOnboarding) {
     if (devOnboarding === 'reset') {
       localStorage.removeItem('macAccountOnboardingCompleted')
       localStorage.removeItem('computerAccessSetup')
+      localStorage.removeItem('accessOnboardingPage')
       localStorage.removeItem('githubStarAsk')
       localStorage.removeItem('whatsNewSeen')
     } else {
@@ -53,7 +54,6 @@ const bridge: CodyncBridge = {
   appScheme: ipcRenderer.sendSync('app:scheme') as string,
   hostPort: ipcRenderer.sendSync('app:hostPort') as number,
   appVersion: ipcRenderer.sendSync('app:version') as string,
-  clientOnly: ipcRenderer.sendSync('app:clientOnly') as boolean,
   computerName: ipcRenderer.sendSync('app:computerName') as string,
   openedAtLogin: ipcRenderer.sendSync('app:openedAtLogin') as boolean,
   debugOpen: ipcRenderer.sendSync('app:debugOpen') as string | null,
@@ -71,7 +71,7 @@ const bridge: CodyncBridge = {
     },
     stream(url, token, onData, onEnd) {
       const id = `s${++streamId}`
-      streams.set(id, { closeChannel: 'host:stream:close', onData, onEnd })
+      streams.set(id, { onData, onEnd })
       ipcRenderer.send('host:stream:open', id, url, token)
       return () => {
         if (!streams.delete(id)) return
@@ -89,7 +89,7 @@ const bridge: CodyncBridge = {
     },
     stream(computerId, signKey, path, onData, onEnd) {
       const id = `s${++streamId}`
-      streams.set(id, { closeChannel: 'channel:stream:close', onData, onEnd })
+      streams.set(id, { onData, onEnd })
       ipcRenderer.send('channel:stream:open', id, computerId, signKey, path)
       return () => {
         if (!streams.delete(id)) return
@@ -97,32 +97,6 @@ const bridge: CodyncBridge = {
       }
     },
     onPresence: (cb) => listen('channel:presence', cb),
-  },
-  direct: {
-    state: () => ipcRenderer.invoke('direct:state'),
-    onChange: (cb) => listen('direct:change', cb),
-    pair: (input) => ipcRenderer.invoke('direct:pair', input),
-    cancelPair: () => ipcRenderer.send('direct:cancelPair'),
-    remove: (computerId) => ipcRenderer.invoke('direct:remove', computerId),
-    updateUrls: (computerId, urls) => ipcRenderer.invoke('direct:updateUrls', computerId, urls),
-    updateMeta: (computerId, meta) => ipcRenderer.invoke('direct:updateMeta', computerId, meta),
-    reconnect: (computerId) => ipcRenderer.send('direct:reconnect', computerId),
-    async call(computerId, method, body, timeoutMs) {
-      const result = (await ipcRenderer.invoke('direct:call', computerId, method, body, timeoutMs)) as
-        | { ok: true; value: unknown }
-        | { ok: false; error: CallError }
-      if (!result.ok) throw result.error
-      return result.value
-    },
-    stream(computerId, path, onData, onEnd) {
-      const id = `s${++streamId}`
-      streams.set(id, { closeChannel: 'direct:stream:close', onData, onEnd })
-      ipcRenderer.send('direct:stream:open', id, computerId, path)
-      return () => {
-        if (!streams.delete(id)) return
-        ipcRenderer.send('direct:stream:close', id)
-      }
-    },
   },
   account: {
     state: () => ipcRenderer.invoke('account:state'),
@@ -200,6 +174,7 @@ const bridge: CodyncBridge = {
     remoteKeyboard: (on) => ipcRenderer.send('app:remoteKeyboard', on),
     pickFiles: () => ipcRenderer.invoke('app:pickFiles'),
     pickExport: () => ipcRenderer.invoke('app:pickExport'),
+    saveExport: () => ipcRenderer.invoke('app:saveExport'),
     readClipboardFiles: () => ipcRenderer.invoke('app:clipboardFiles'),
     setTraySummary: (summary: TraySummary) => ipcRenderer.send('app:traySummary', summary),
     showWindow: () => ipcRenderer.send('app:showWindow'),
@@ -216,8 +191,6 @@ const bridge: CodyncBridge = {
     screenAgentState: () => ipcRenderer.invoke('screen:state'),
     setScreenAgent: (on) => ipcRenderer.invoke('screen:setAgent', on),
     syncScreenAgent: (enabled) => ipcRenderer.invoke('screen:syncAgent', enabled),
-    clientOnlyConfig: () => ipcRenderer.invoke('app:clientOnlyConfig'),
-    setClientOnly: (on) => ipcRenderer.invoke('app:setClientOnly', on),
   },
 }
 

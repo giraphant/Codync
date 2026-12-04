@@ -2,6 +2,7 @@ import { trackBody } from '@shared/analytics'
 import type { HostSnapshot, LocalHost } from '@shared/ipc'
 import type { AccessRequest, Bot, Computer, PairingRequest } from '@shared/models'
 import { HostError, LoopbackTransport } from '../client/host-client'
+import { refKey, type BotRef } from '../lib/bot-ref'
 import { Observable } from '../lib/observable'
 import { undoOnFailure } from '../lib/undo-on-failure'
 import { account } from './account'
@@ -11,19 +12,6 @@ import { CloudModel } from './cloud'
 import { CloudComputerModel } from './cloud-computer'
 import { DeviceComputerOrder } from './computer-order'
 import { ComputerAccess } from './computer-access'
-
-/** A bot on a computer: bot ids are only unique per computer. */
-export interface BotRef {
-  computerId: string
-  botId: string
-}
-
-export const refKey = (r: BotRef) => `${r.computerId}/${r.botId}`
-export const parseRef = (key: string): BotRef | null => {
-  const at = key.indexOf('/')
-  return at < 0 ? null : { computerId: key.slice(0, at), botId: key.slice(at + 1) }
-}
-export const sameRef = (a: BotRef | null, b: BotRef | null) => !!a && !!b && a.computerId === b.computerId && a.botId === b.botId
 
 export interface RosterItem {
   ref: BotRef
@@ -51,7 +39,7 @@ export interface PairingAsk {
  * computer, the selection, and what the menu bar shows. Mirrors kit's `AccountStore`.
  */
 export class AppModel extends Observable {
-  host: HostSnapshot = { state: { kind: window.codync.clientOnly ? 'disabled' : 'starting' }, local: null, dev: false, logPath: '' }
+  host: HostSnapshot = { state: { kind: 'starting' }, local: null, dev: false, logPath: '' }
   computers: Computer[] = []
   stores = new Map<string, BotStore>()
   selection: BotRef | null = null
@@ -95,10 +83,7 @@ export class AppModel extends Observable {
 
   async start() {
     window.codync.host.onChange((s) => this.setHost(s))
-    if (window.codync.clientOnly) {
-      // Drop renderer analytics silently in client-only mode: zero outbound telemetry.
-      analytics.connect(async () => {})
-    } else if (this.mirrors) {
+    if (this.mirrors) {
       // Once per launch; it goes out when this computer's host first answers.
       analytics.track({ event: 'app_opened', at_login: window.codync.openedAtLogin })
       window.codync.app.onCommand((c) => c.kind === 'windowOpened' && analytics.track({ event: 'window_opened' }))
@@ -110,7 +95,7 @@ export class AppModel extends Observable {
     const old = this.host.local
     this.host = snapshot
     const local = snapshot.local
-    if (!window.codync.clientOnly) this.connectAnalytics(local)
+    this.connectAnalytics(local)
     if (!this.mirrors) return this.changed()
     if (local && (old?.computerId !== local.computerId || old.token !== local.token || !this.stores.has(local.computerId))) {
       if (old && old.computerId !== local.computerId) this.detach(old.computerId)
@@ -282,11 +267,11 @@ export class AppModel extends Observable {
   }
 
   get needsAttention() {
-    return this.roster.some((i) => i.bot.status === 'needsInput') || this.approvals.length > 0
+    return this.roster.some((i) => i.bot.status === 'needsYou') || this.approvals.length > 0
   }
 
   get working() {
-    return this.roster.filter((i) => i.bot.status === 'working' || i.bot.status === 'needsInput').length
+    return this.roster.filter((i) => i.bot.status === 'working' || i.bot.status === 'needsYou').length
   }
 
   get errorMessage(): string | null {

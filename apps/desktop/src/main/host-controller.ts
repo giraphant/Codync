@@ -101,8 +101,7 @@ class SetupError extends Error {
  * `updateRequested`: another device asked this computer to update.
  */
 export class HostController extends EventEmitter<{ change: []; setupFailed: [stage: HostSetupStage]; updateRequested: [] }> {
-  readonly clientOnly: boolean
-  state: HostState
+  state: HostState = { kind: 'starting' }
   local: LocalHost | null = null
   private loop: NodeJS.Timeout | null = null
   private generation = 0
@@ -114,14 +113,7 @@ export class HostController extends EventEmitter<{ change: []; setupFailed: [sta
   /** The update request already passed on to the app's updater. */
   private updateRequest: number | null = null
 
-  constructor(options: { clientOnly?: boolean } = {}) {
-    super()
-    this.clientOnly = options.clientOnly === true
-    this.state = this.clientOnly ? { kind: 'disabled' } : { kind: 'starting' }
-  }
-
   get binary(): string | null {
-    if (this.clientOnly) return null
     const candidates = [
       app.isPackaged && isMac ? join(process.resourcesPath, 'codync-host') : null,
       app.isPackaged && isWindows ? join(process.resourcesPath, 'codync-host.exe') : null,
@@ -161,7 +153,6 @@ export class HostController extends EventEmitter<{ change: []; setupFailed: [sta
   }
 
   start() {
-    if (this.clientOnly) return
     void this.refresh()
   }
 
@@ -170,7 +161,7 @@ export class HostController extends EventEmitter<{ change: []; setupFailed: [sta
   }
 
   async refresh() {
-    if (this.clientOnly || this.preparingForUpdate) return
+    if (this.preparingForUpdate) return
     if (!this.binary && devPort === null) return this.setupFailed('missing_binary', { kind: 'missingBinary' })
     if (devPort === null && prefs.get('hostRestartAfterAppUpdate') === true && serviceInstalled()) return this.install()
     if (devPort === null && !serviceInstalled()) {
@@ -198,7 +189,6 @@ export class HostController extends EventEmitter<{ change: []; setupFailed: [sta
 
   /** A service operation must never invoke the other environment's binary. */
   async install() {
-    if (this.clientOnly) return
     const bin = this.binary
     if (this.preparingForUpdate || this.installing || !bin || devPort !== null) return
     this.installing = true
@@ -223,7 +213,6 @@ export class HostController extends EventEmitter<{ change: []; setupFailed: [sta
   }
 
   restart() {
-    if (this.clientOnly) return
     if (devPort !== null) {
       this.setState({ kind: 'failed', message: 'Restart the manually started development host in its terminal.' })
       return
@@ -234,7 +223,6 @@ export class HostController extends EventEmitter<{ change: []; setupFailed: [sta
 
   /** One loopback API call from the main process; throws when the host isn't running. */
   async call<T>(method: string, params: object = {}, timeoutMs = 5000): Promise<T> {
-    if (this.clientOnly) throw new Error('Local host is disabled in client-only mode.')
     const local = this.local
     if (!local) throw new Error('The host isn’t running')
     const res = await fetch(`${local.baseURL}/api/${method}`, {
@@ -248,7 +236,6 @@ export class HostController extends EventEmitter<{ change: []; setupFailed: [sta
   }
 
   async uninstall(): Promise<boolean> {
-    if (this.clientOnly) return false
     const bin = this.binary
     if (!bin || devPort !== null) return false
     try {
@@ -272,7 +259,7 @@ export class HostController extends EventEmitter<{ change: []; setupFailed: [sta
    * running program). Linux uses the installed host, which an app update leaves alone.
    */
   async prepareForUpdate() {
-    if (this.clientOnly || devPort !== null || !bundlesHost) return
+    if (devPort !== null || !bundlesHost) return
     if (this.installing) throw new Error('The host is being installed. Try again when it finishes.')
     this.preparingForUpdate = true
     if (serviceInstalled()) prefs.set('hostRestartAfterAppUpdate', true)
@@ -286,14 +273,14 @@ export class HostController extends EventEmitter<{ change: []; setupFailed: [sta
   }
 
   resumeAfterCancelledUpdate() {
-    if (this.clientOnly || !this.preparingForUpdate) return
+    if (!this.preparingForUpdate) return
     this.preparingForUpdate = false
     if (serviceInstalled()) void this.install()
     else void this.refresh()
   }
 
   async isIdleForUpdate(): Promise<boolean> {
-    if (this.clientOnly || this.installing || this.preparingForUpdate || devPort !== null) return false
+    if (this.installing || this.preparingForUpdate || devPort !== null) return false
     // Ask the host first: on Windows its Run entry can be gone while it keeps working.
     const health = await fetchHealth()
     return health ? health.busy === false : !serviceInstalled()

@@ -7,8 +7,8 @@ export function isSSHConnecting(status: SSHStatus): boolean {
 }
 
 /** Saved remote computers keep their status and recovery controls reachable. */
-export function showsChat(host: HostState['kind'], computers: number, ssh: SSHState, directCount = 0): boolean {
-  return host === 'running' || computers > 0 || ssh.profiles.length > 0 || directCount > 0
+export function showsChat(host: HostState['kind'], computers: number, ssh: SSHState): boolean {
+  return host === 'running' || computers > 0 || ssh.profiles.length > 0
 }
 
 /** Statuses here belong to profiles that have not attached a computer yet. */

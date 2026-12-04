@@ -14,7 +14,6 @@ struct ThreadsTab: View {
     @Environment(AccountStore.self) private var accounts
     @AppStorage("hiddenComputers") private var hiddenComputers = ""
     @AppStorage(ListLayout.threadsGroup) private var grouping = ThreadGrouping.folder.rawValue
-    @AppStorage(ListLayout.threadsByStatus) private var byStatus = false
     @AppStorage(ListLayout.threadsByActivity) private var byActivity = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searching = false
@@ -26,10 +25,12 @@ struct ThreadsTab: View {
 
     var body: some View {
         let key = { (item: RosterItem) in "\(item.ref.computerId)/\(item.ref.botId)" }
-        let sections = ThreadSections(roster, grouping: ThreadGrouping(rawValue: grouping) ?? .folder, byStatus: byStatus,
-                                      byActivity: byActivity, key: key, computer: { $0.computer.name }, bot: \.bot)
+        let shows = { (item: RosterItem) in accounts.store(for: item.ref.computerId)?.showsBotThreadStatus ?? false }
+        let sections = ThreadSections(roster, grouping: ThreadGrouping(rawValue: grouping) ?? .folder,
+                                      byActivity: byActivity, key: key, computer: { $0.computer.name }, bot: \.bot,
+                                      botStatus: shows)
         let query = query.trimmingCharacters(in: .whitespaces)
-        let found = query.isEmpty ? nil : ThreadSections.found(roster, matching: query, key: key, bot: \.bot)
+        let found = query.isEmpty ? nil : ThreadSections.found(roster, matching: query, key: key, bot: \.bot, botStatus: shows)
         NavigationStack {
             Group {
                 if found?.isEmpty == true {
@@ -39,7 +40,7 @@ struct ThreadsTab: View {
                                message: "Tasks your bots work on show up here.")
                 } else {
                     ThreadList(sections: sections, found: found, store: { accounts.store(for: $0.ref.computerId) },
-                               openDetails: openDetails,
+                               openDetails: { openDetails($0, on: $1) },
                                openChat: { item, task in
                                    if task.status == .needsYou { accounts.store(for: item.ref.computerId)?.requestCard(of: item.bot.id, task: task) }
                                    accounts.selection = item.ref
@@ -52,7 +53,7 @@ struct ThreadsTab: View {
             .threadChat($thread, store: { accounts.store(for: $0.ref.computerId) })
             .navigationDestination(isPresented: $newThread) {
                 NewThreadView(bots: threadBots, plain: plainStore, store: { accounts.store(for: $0) },
-                              item: { accounts.item($0, botId: $1) }, openDetails: openDetails)
+                              item: { accounts.item($0, botId: $1) }, openDetails: { openDetails($0) })
                     .toolbar(.hidden, for: .tabBar)
             }
             .navigationTitle(L10n.tr("Threads"))
@@ -65,9 +66,14 @@ struct ThreadsTab: View {
                         group(.folder, "Group by folder", .folder)
                         group(.bot, "Group by bot", .bot)
                         group(.computer, "Group by computer", .computer)
+                        group(.status, "Group by status", .status)
                         Divider()
-                        ListLayout.option("Sort by status", ListLayout.tracked($byStatus, .threads, .status, reduceMotion: reduceMotion))
                         ListLayout.option("Sort by last active", ListLayout.tracked($byActivity, .threads, .activity, reduceMotion: reduceMotion))
+                        if !statusKeepers.isEmpty {
+                            Divider()
+                            ListLayout.option("Show bot threads' status",
+                                              detail: "Working, needs-you and failed marks on threads your bots started", botStatus)
+                        }
                     }
                     Button(L10n.tr("Search"), systemImage: "magnifyingglass") { searching = true }
                     if !threadBots.isEmpty || plainStore != nil {
@@ -117,16 +123,28 @@ struct ThreadsTab: View {
             .first { $0.startsThreadsWithoutBot && $0.connection == .online && !$0.readySeats(on: AgentLogin(backend: "")).isEmpty }
     }
 
+    /// The shown computers that keep *Show bot threads' status* (hosts before it don't): the computer keeps it, so it
+    /// reaches every device of the account.
+    private var statusKeepers: [BotStore] {
+        shownStores.filter { $0.connection == .online && $0.hello?.botThreadStatus != nil }
+    }
+
+    private var botStatus: Binding<Bool> {
+        Binding(get: { statusKeepers.allSatisfy(\.showsBotThreadStatus) }, set: { on in
+            withAnimation(Motion.reduced(Motion.layout, reduceMotion)) { for store in statusKeepers { store.setBotThreadStatus(on) } }
+        })
+    }
+
     private var shownStores: [BotStore] {
         ComputerSelection(all: accounts.computers.map(\.id), hidden: hiddenComputers).shown.compactMap { accounts.store(for: $0) }
     }
 
-    private func openDetails(_ item: RosterItem) {
-        accounts.store(for: item.ref.computerId)?.requestDetails(of: item.bot.id)
+    private func openDetails(_ item: RosterItem, on tab: DetailsTab = .details) {
+        accounts.store(for: item.ref.computerId)?.requestDetails(of: item.bot.id, on: tab)
         accounts.selection = item.ref
     }
 
-    /// One grouping of the list's three, one at a time: unchecking it groups nothing.
+    /// One grouping of the list's four, one at a time: unchecking it groups nothing.
     private func group(_ by: ThreadGrouping, _ title: String, _ option: AnalyticsEvent.ListOption) -> some View {
         ListLayout.option(title, Binding(get: { grouping == by.rawValue }, set: { on in
             Analytics.shared.capture(.listLayoutChanged(.threads, option: option, on: on))

@@ -111,8 +111,8 @@ data class AppState(
     val selectedBot: String? = null,
     /** A call to start in this bot's chat once it shows ("Talk to Codync"). */
     val callRequest: String? = null,
-    /** A bot whose details open over its chat once it shows: a heading or a row of the view of all bots' work. */
-    val detailsRequest: String? = null,
+    /** A bot whose details open over its chat once it shows, and on which page: a heading or a row of the view of all bots' work. */
+    val detailsRequest: Pair<String, DetailsTab>? = null,
     /** A bot and the task of its whose card its chat brings into view once it holds it (a needs-you row of the view of all bots' work). */
     val cardRequest: Pair<String, WorkTask>? = null,
     /** Workflows open between the roster and a chat: the list, or one workflow and an optional run. */
@@ -197,6 +197,12 @@ data class AppState(
     internal val switchesThreadModels: Boolean get() = hello?.get("threadModel")?.jsonPrimitive?.booleanOrNull == true
     /** `setThreadModel` also switches a thread's agent and login (`hello.threadAgent`); false before hello or on older hosts. */
     internal val switchesThreadAgents: Boolean get() = hello?.get("threadAgent")?.jsonPrimitive?.booleanOrNull == true
+    /** A pick in a bot's chat's message box goes to `setChatModel`, which makes it the bot's own (`hello.chatModel`); false on older hosts. */
+    internal val picksChatModel: Boolean get() = hello?.get("chatModel")?.jsonPrimitive?.booleanOrNull == true
+    /** A thread on its own pick can follow its bot again (`setThreadModel` with `follow`, `hello.threadFollow`); false on older hosts. */
+    internal val followsBot: Boolean get() = hello?.get("threadFollow")?.jsonPrimitive?.booleanOrNull == true
+    /** Whether a thread can be renamed here (`renameWork`); false before hello or on older hosts. */
+    internal val renamesThreads: Boolean get() = hello?.get("renameThreads")?.jsonPrimitive?.booleanOrNull == true
     internal val home: String get() = hello?.get("home")?.jsonPrimitive?.contentOrNull.orEmpty()
 
     /** Connection alone cannot make a cached roster current before event catch-up. */

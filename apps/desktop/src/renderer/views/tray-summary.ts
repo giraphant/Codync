@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { TRAY_SYMBOLS, type TrayImage, type TraySummary, type TrayUsageAgent, type TrayUsageComputer } from '@shared/ipc'
-import { isGroup, folderName, type Bot, type UsageProvider, type UsageWindow } from '@shared/models'
+import { isGroup, folderName, windowTitle, type Bot, type UsageProvider, type UsageWindow } from '@shared/models'
 import type { NetworkView } from '@shared/network'
 import { outsideStatus, summaryLine, worksOutside } from '@shared/work'
 import { iconBitmap, drawIconBitmap } from '../lib/icon-bitmap'
@@ -8,13 +8,13 @@ import { drawCharacter, moodOf } from '../components/Avatar'
 import { fallbackPath } from '../components/icon-fallbacks'
 import { botsTemplate, presenceTitle, roleTitle } from '../lib/network-copy'
 import { useModels } from '../lib/observable'
-import { resetLine, resolvedLanguage, systemLanguage, translate } from '../lib/l10n'
+import { resetLine, resolvedLanguage, systemLanguage, translate } from '../../shared/l10n'
 import { prefs, usePref } from '../lib/prefs'
 import { avatarColor, isDark, palette } from '../lib/theme'
 import type { AppModel } from '../store/app-model'
 import { computerSymbol } from './ComputerBadge'
 import { logins } from './usage/usage-logins'
-import { providerTint, resetDate, untilText, windowReading, windowTitle } from './usage/usage-model'
+import { providerTint, resetDate, untilText, windowReading } from './usage/usage-model'
 import { drawMascot, nearlyUsedUp } from './usage/ProviderMascot'
 
 const isMac = window.codync.platform === 'darwin'
@@ -51,7 +51,7 @@ function avatarIcon(bot: Bot) {
   const bitmap = iconBitmap(bot.customIcon)?.image
   // The dot follows how the bot stands outside its chat (a task waiting on the user shows it too), else its chat's
   // notification dot: amber, or the ink while unread. Never a count.
-  const asks = outsideStatus(bot) === 'needsInput' || bot.dot === 'needsYou'
+  const asks = outsideStatus(bot) === 'needsYou' || bot.dot === 'needsYou'
   const unread = bot.dot === 'unread'
   const key = `bot|${asks}|${bot.customIcon?.dataUrl ?? ""}|${bot.customIcon?.tinted}|${bitmap?.complete}|${bot.id}|${bot.avatarShape}|${bot.avatarColor}|${bot.status}|${unread}`
   return canvasImage(key, 20, 20, (ctx) => {
@@ -197,10 +197,6 @@ export function useTraySummary(app: AppModel) {
   useEffect(() => {
     const timer = setTimeout(() => {
       const local = app.local
-      const stores = app.computers.map((c) => app.store(c.id)).filter((s): s is NonNullable<typeof s> => !!s)
-      const anyOnline = stores.some((s) => s.connection.kind === 'online')
-      const anyConnecting = stores.some((s) => s.connection.kind === 'connecting')
-      const idleStatus = local || anyOnline ? 'Connected' : anyConnecting ? 'Connecting…' : 'No computers connected'
       const roster = app.roster.filter((i) => !isGroup(i.bot))
       const status = app.approvals.length
         ? 'A device asks for access'
@@ -208,7 +204,7 @@ export function useTraySummary(app: AppModel) {
           ? 'A bot needs you'
           : app.working > 0
             ? `${app.working} bot${app.working === 1 ? '' : 's'} working`
-            : idleStatus
+            : 'Connected'
       const screen = local?.screen
       const summary: TraySummary = {
         status,
