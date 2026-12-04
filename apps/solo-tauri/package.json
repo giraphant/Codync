@@ -1,16 +1,16 @@
 {
   "name": "codync-solo-tauri",
-  "version": "2.55.0",
+  "version": "2.57.2",
   "private": true,
   "type": "module",
   "description": "Codync Solo (Tauri v2 + WKWebView): pure remote E2E Direct Channel desktop client wrapping the official Codync React renderer.",
   "scripts": {
-    "icons": "node scripts/export-symbols.mjs",
-    "dev": "vite",
-    "build:web": "node scripts/export-symbols.mjs && vite build",
+    "prepare:renderer": "node scripts/prepare-renderer.mjs",
+    "dev": "npm run prepare:renderer -- dev && vite",
+    "build:web": "npm run prepare:renderer -- build && vite build",
     "tauri": "tauri",
     "build": "tauri build --bundles app",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "npm run prepare:renderer -- typecheck && tsc --noEmit -p tsconfig.json",
     "test": "node --test --experimental-strip-types src/*.test.ts"
   },
   "dependencies": {

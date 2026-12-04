@@ -71,6 +71,7 @@ describe('createTauriBridge', () => {
     const bridge = createTauriBridge(mock.runtime, {
       computerName: 'Alice MacBook',
       appVersion: '2.55.0',
+      platform: 'linux',
     })
 
     assert.equal(bridge.platform, 'darwin')
@@ -95,8 +96,7 @@ describe('createTauriBridge', () => {
     const updates = await bridge.updates.state()
     assert.equal(updates.supported, false)
 
-    const cfg = await bridge.app.clientOnlyConfig()
-    assert.deepEqual(cfg, { active: true, persisted: true, source: 'default' })
+    assert.equal(await bridge.app.saveExport(), null)
 
     await assert.rejects(() => bridge.channel.call('cid', 'sk', 'hello', {}, 5000))
     await assert.rejects(() => bridge.host.call('http://127.0.0.1:19222', 'tok', 'hello', {}, 5000))

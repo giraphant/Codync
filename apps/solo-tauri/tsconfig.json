@@ -13,7 +13,8 @@
     "allowImportingTsExtensions": true,
     "types": ["node"],
     "paths": {
-      "@shared/*": ["../desktop/src/shared/*"]
+      "@shared/*": ["./.renderer/typecheck/apps/desktop/src/shared/*"],
+      "@desktop-renderer/*": ["./.renderer/typecheck/apps/desktop/src/renderer/*"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "vite.config.ts"]

@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import type { CodyncBridge } from '../../desktop/src/shared/ipc.ts'
+import type { CodyncBridge } from '@shared/ipc.ts'
 
 declare global {
   interface Window {

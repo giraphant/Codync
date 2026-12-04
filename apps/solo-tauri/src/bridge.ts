@@ -1,5 +1,5 @@
-import type { Appearance } from '../../desktop/src/shared/appearance.ts'
-import type { DirectComputer, DirectPairingInput, DirectState } from '../../desktop/src/shared/direct.ts'
+import type { Appearance } from '@shared/appearance.ts'
+import type { DirectComputer, DirectPairingInput, DirectState } from '@shared/direct.ts'
 import type {
   AccountState,
   CallError,
@@ -9,9 +9,9 @@ import type {
   TraySummary,
   UpdateState,
   WindowCommand,
-} from '../../desktop/src/shared/ipc.ts'
-import type { IslandScreen, IslandSummary } from '../../desktop/src/shared/island.ts'
-import type { SSHState } from '../../desktop/src/shared/ssh.ts'
+} from '@shared/ipc.ts'
+import type { IslandScreen, IslandSummary } from '@shared/island.ts'
+import type { SSHState } from '@shared/ssh.ts'
 import { base64ToBytes, bytesToBase64 } from './base64.ts'
 
 export interface TauriBootConfig {
@@ -62,7 +62,7 @@ const DEFAULT_BOOT: TauriBootConfig = {
   appName: 'Codync Solo',
   appScheme: 'codync',
   hostPort: 0,
-  appVersion: '2.55.0',
+  appVersion: '2.57.2',
   clientOnly: true,
   computerName: 'Mac',
   openedAtLogin: false,
@@ -169,6 +169,7 @@ export function createTauriBridge(runtime: TauriRuntime, bootOverride?: Partial<
   const boot: TauriBootConfig = {
     ...DEFAULT_BOOT,
     ...bootOverride,
+    platform: 'darwin',
     clientOnly: true,
     hostPort: 0,
   }
@@ -428,6 +429,7 @@ export function createTauriBridge(runtime: TauriRuntime, bootOverride?: Partial<
       },
       pickFiles: async () => decodePicked(await runtime.invoke<WirePickedFile[]>('app_pick_files')),
       pickExport: () => runtime.invoke<string | null>('app_pick_export'),
+      saveExport: async () => null,
       readClipboardFiles: async () => decodePicked(await runtime.invoke<WirePickedFile[]>('app_read_clipboard_files')),
       setTraySummary: (summary: TraySummary) => {
         const needsAttention = Boolean(summary.needsAttention)
@@ -460,8 +462,6 @@ export function createTauriBridge(runtime: TauriRuntime, bootOverride?: Partial<
       screenAgentState: async () => ({ available: false, needsApproval: false, registered: false }),
       setScreenAgent: async () => ({ needsApproval: false }),
       syncScreenAgent: async () => ({ needsApproval: false }),
-      clientOnlyConfig: async () => ({ active: true, persisted: true, source: 'default' }),
-      setClientOnly: async () => ({ active: true, persisted: true, source: 'default' }),
     },
   }
 

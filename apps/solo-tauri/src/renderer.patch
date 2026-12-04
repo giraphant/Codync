@@ -1,0 +1,1602 @@
+diff --git a/apps/desktop/src/renderer/client/host-client.ts b/apps/desktop/src/renderer/client/host-client.ts
+--- a/apps/desktop/src/renderer/client/host-client.ts
++++ b/apps/desktop/src/renderer/client/host-client.ts
+@@ -103,6 +103,25 @@
+
+   onPresence(cb: (presence: RelayPresence) => void) {
+     return window.codync.channel.onPresence((p) => p.computerId === this.computerId && cb(p.presence))
++  }
++}
++
++/** A remote computer paired directly over LAN or Tailscale (`main/direct.ts`), without SSH or a Codync account. */
++export class DirectChannelTransport implements HostTransport {
++  readonly route = 'direct'
++
++  constructor(readonly computerId: string) {}
++
++  async call(method: string, body: unknown, timeoutMs: number) {
++    try {
++      return await window.codync.direct.call(this.computerId, method, body, timeoutMs)
++    } catch (e) {
++      throw channelError(e as CallError)
++    }
++  }
++
++  stream(path: string, onData: (line: string) => void, onEnd: (error: HostError | null) => void) {
++    return window.codync.direct.stream(this.computerId, path, onData, (error) => onEnd(error ? channelError(error) : null))
+   }
+ }
+
+diff --git a/apps/desktop/src/renderer/store/app-model.ts b/apps/desktop/src/renderer/store/app-model.ts
+--- a/apps/desktop/src/renderer/store/app-model.ts
++++ b/apps/desktop/src/renderer/store/app-model.ts
+@@ -39,7 +39,7 @@
+  * computer, the selection, and what the menu bar shows. Mirrors kit's `AccountStore`.
+  */
+ export class AppModel extends Observable {
+-  host: HostSnapshot = { state: { kind: 'starting' }, local: null, dev: false, logPath: '' }
++  host: HostSnapshot = { state: { kind: window.codync.clientOnly ? 'disabled' : 'starting' }, local: null, dev: false, logPath: '' }
+   computers: Computer[] = []
+   stores = new Map<string, BotStore>()
+   selection: BotRef | null = null
+@@ -83,7 +83,10 @@
+
+   async start() {
+     window.codync.host.onChange((s) => this.setHost(s))
+-    if (this.mirrors) {
++    if (window.codync.clientOnly) {
++      // Drop renderer analytics silently in client-only mode: zero outbound telemetry.
++      analytics.connect(async () => {})
++    } else if (this.mirrors) {
+       // Once per launch; it goes out when this computer's host first answers.
+       analytics.track({ event: 'app_opened', at_login: window.codync.openedAtLogin })
+       window.codync.app.onCommand((c) => c.kind === 'windowOpened' && analytics.track({ event: 'window_opened' }))
+@@ -95,7 +98,7 @@
+     const old = this.host.local
+     this.host = snapshot
+     const local = snapshot.local
+-    this.connectAnalytics(local)
++    if (!window.codync.clientOnly) this.connectAnalytics(local)
+     if (!this.mirrors) return this.changed()
+     if (local && (old?.computerId !== local.computerId || old.token !== local.token || !this.stores.has(local.computerId))) {
+       if (old && old.computerId !== local.computerId) this.detach(old.computerId)
+diff --git a/apps/desktop/src/renderer/store/bot-sync.ts b/apps/desktop/src/renderer/store/bot-sync.ts
+--- a/apps/desktop/src/renderer/store/bot-sync.ts
++++ b/apps/desktop/src/renderer/store/bot-sync.ts
+@@ -268,7 +268,7 @@
+     this.applyIcons(h.icons ?? {}, h.iconsRevision)
+     this.noteSyncStamp(syncStamp(h))
+     this.noteHostVersion({ version: h.version, minApp: h.minApp })
+-    if (this.isLoopback) this.updateComputer((c) => ({ ...c, name: h.name, device: h.device ?? c.device }))
++    if (this.isLoopback || this.hostRoute === 'direct') this.updateComputer((c) => ({ ...c, name: h.name, device: h.device ?? c.device }))
+     this.changed()
+   }
+
+diff --git a/apps/desktop/src/renderer/store/cloud-attachments.ts b/apps/desktop/src/renderer/store/cloud-attachments.ts
+--- a/apps/desktop/src/renderer/store/cloud-attachments.ts
++++ b/apps/desktop/src/renderer/store/cloud-attachments.ts
+@@ -14,6 +14,7 @@
+  */
+ export function useCloudAttachments(app: AppModel) {
+   useEffect(() => {
++    if (window.codync.clientOnly) return
+     const attached = new Map<string, BotStore>()
+     const asked = new Set<string>()
+     let attended = false
+diff --git a/apps/desktop/src/renderer/store/direct-attachments.ts b/apps/desktop/src/renderer/store/direct-attachments.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/desktop/src/renderer/store/direct-attachments.ts
+@@ -0,0 +1,142 @@
++import { useEffect } from 'react'
++import type { DirectComputer, DirectPairingInput, DirectState } from '@shared/direct'
++import type { Computer } from '@shared/models'
++import { DirectChannelTransport } from '../client/host-client'
++import { Observable, useModel } from '../lib/observable'
++import type { AppModel } from './app-model'
++import { BotStore } from './bot-store'
++
++const empty: DirectState = { computers: [], pairing: { kind: 'idle' } }
++
++/** Direct paired computers state mirrored from the main process (`main/direct.ts`). */
++class DirectModel extends Observable {
++  state: DirectState = empty
++  private started = false
++
++  start() {
++    if (this.started) return
++    this.started = true
++    window.codync.direct.onChange((state) => {
++      this.state = state
++      this.changed()
++    })
++    void window.codync.direct.state().then((state) => {
++      this.state = state
++      this.changed()
++    })
++  }
++
++  isDirect(computerId: string) {
++    return this.state.computers.some((c) => c.id === computerId)
++  }
++
++  pair(input: DirectPairingInput) {
++    return window.codync.direct.pair(input)
++  }
++
++  cancelPair() {
++    window.codync.direct.cancelPair()
++  }
++
++  remove(computerId: string) {
++    return window.codync.direct.remove(computerId)
++  }
++
++  updateUrls(computerId: string, urls: string[]) {
++    return window.codync.direct.updateUrls(computerId, urls)
++  }
++
++  reconnect(computerId: string) {
++    window.codync.direct.reconnect(computerId)
++  }
++}
++
++export const directModel = new DirectModel()
++
++export function useDirect() {
++  useEffect(() => directModel.start(), [])
++  return useModel(directModel)
++}
++
++/**
++ * Attaches each paired direct computer to `AppModel` as a `BotStore` over `DirectChannelTransport`,
++ * and detaches it when removed. Call once from `ChatWindow`.
++ */
++export function useDirectAttachments(app: AppModel) {
++  useEffect(() => {
++    directModel.start()
++    const attached = new Map<string, { store: BotStore; signKey: string; pairedAt: number; unsub: () => void }>()
++
++    const syncMeta = (c: DirectComputer, store: BotStore) => {
++      const h = store.hello
++      if (!h) return
++      const name = h.name?.trim()
++      const device = h.device ?? null
++      const urls = Array.isArray((h as { urls?: unknown }).urls) ? ((h as { urls?: string[] }).urls ?? []) : []
++      if ((name && name !== c.name) || device !== (c.device ?? null) || urls.some((u) => !c.urls.includes(u))) {
++        void window.codync.direct.updateMeta(c.id, { name: name || c.name, device, urls })
++      }
++    }
++
++    const attach = (c: DirectComputer) => {
++      const prev = attached.get(c.id)
++      prev?.unsub()
++      const computer: Computer = {
++        id: c.id,
++        name: c.name,
++        signKey: c.signKey,
++        boxKey: c.boxKey ?? null,
++        urls: [...c.urls],
++        device: c.device ?? null,
++        color: c.color ?? null,
++      }
++      const store = new BotStore(computer, false, () => new DirectChannelTransport(c.id))
++      const unsub = store.subscribe(() => {
++        const latest = directModel.state.computers.find((x) => x.id === c.id)
++        if (latest) syncMeta(latest, store)
++      })
++      app.attach(computer, store)
++      attached.set(c.id, { store, signKey: c.signKey, pairedAt: c.pairedAt, unsub })
++    }
++
++    const sync = () => {
++      const live = new Map(directModel.state.computers.map((c) => [c.id, c]))
++      for (const [id, c] of live) {
++        const current = app.store(id)
++        const entry = attached.get(id)
++        // Never displace a higher-capability local or SSH loopback store; if it later disconnects,
++        // `app.subscribe(sync)` runs again and attaches the direct channel cleanly.
++        if (current?.isLoopback) {
++          if (entry) {
++            entry.unsub()
++            attached.delete(id)
++          }
++          continue
++        }
++        // Re-attach when re-paired (`pairedAt` changes) even if `signKey` stayed identical,
++        // so a revoked store whose event loop stopped comes back online immediately.
++        if (entry && entry.signKey === c.signKey && entry.pairedAt === c.pairedAt && current === entry.store) continue
++        attach(c)
++      }
++      for (const [id, entry] of attached) {
++        if (live.has(id)) continue
++        entry.unsub()
++        attached.delete(id)
++        if (app.store(id) === entry.store) app.detach(id)
++      }
++    }
++
++    sync()
++    const offDirect = directModel.subscribe(sync)
++    const offApp = app.subscribe(sync)
++    return () => {
++      offDirect()
++      offApp()
++      for (const [id, entry] of attached) {
++        entry.unsub()
++        if (app.store(id) === entry.store) app.detach(id)
++      }
++      attached.clear()
++    }
++  }, [app])
++}
+diff --git a/apps/desktop/src/renderer/views/ChatWindow.tsx b/apps/desktop/src/renderer/views/ChatWindow.tsx
+--- a/apps/desktop/src/renderer/views/ChatWindow.tsx
++++ b/apps/desktop/src/renderer/views/ChatWindow.tsx
+@@ -70,6 +70,7 @@
+ import { useIslandSummary } from './island-summary'
+ import { useSSH, useSSHAttachments } from './settings/ssh-model'
+ import { useCloudAttachments } from '../store/cloud-attachments'
++import { useDirect, useDirectAttachments } from '../store/direct-attachments'
+ import './chat-window.css'
+ import './sidebar-header.css'
+ import { useTr } from '../lib/use-language'
+@@ -91,15 +92,22 @@
+ export function ChatWindow() {
+   const tr = useTr()
+   const app = useApp()
++  const clientOnly = window.codync.clientOnly
+   const welcome = useWelcomeGate()
+   const [accessSetup, setAccessSetup] = usePref(prefs.computerAccessSetup)
+   const [showAccess, setShowAccess] = useState(false)
+   const [confirmReset, setConfirmReset] = useState(false)
+   const [upToDate, setUpToDate] = useState(false)
++  const [browseClientOnly, setBrowseClientOnly] = useState(false)
+   useSSHAttachments(app)
+   useCloudAttachments(app)
++  useDirectAttachments(app)
+   const ssh = useSSH()
+-  const showsChat = shouldShowChat(app.host.state.kind, app.computers.length, ssh.state)
++  const direct = useDirect()
++  const welcomeShown = !clientOnly && welcome.shown
++  const needsAccess = !clientOnly && accessSetup === null
++  const hasAnyConnection = shouldShowChat(app.host.state.kind, app.computers.length, ssh.state, direct.state.computers.length)
++  const showsChat = hasAnyConnection || (clientOnly && browseClientOnly)
+   const finishAccess = (ready: boolean, onboarding: boolean) => {
+     setAccessSetup(ready ? 'ready' : 'later')
+     analytics.track({ event: 'computer_access_finished', ready, onboarding })
+@@ -110,11 +118,13 @@
+       window.codync.app.onCommand((c: WindowCommand) => {
+         switch (c.kind) {
+           case 'computerAccess':
+-            return setShowAccess(true)
++            if (!clientOnly) setShowAccess(true)
++            return
+           case 'confirmReset':
+             return setConfirmReset(true)
+           case 'upToDate':
+-            return setUpToDate(true)
++            if (!clientOnly) setUpToDate(true)
++            return
+           case 'reviewApprovals':
+             return app.reviewApprovals()
+           case 'setTextSize':
+@@ -157,7 +167,7 @@
+           }
+         }
+       }),
+-    [app],
++    [app, clientOnly],
+   )
+
+   const approval = app.currentApproval
+@@ -165,19 +175,19 @@
+     <div className="chat-window">
+       <Summaries />
+       <RefreshIndicator />
+-      {!welcome.shown ? (
+-        accessSetup === null ? (
++      {!welcomeShown ? (
++        needsAccess ? (
+           <AccessOnboarding onContinue={(ready) => finishAccess(ready, true)} onBack={welcome.back} />
+         ) : showsChat ? (
+-          <ChatSplitView />
++          <ChatSplitView initialPage={browseClientOnly && !hasAnyConnection ? 'computers' : undefined} />
+         ) : (
+-          <HostStateView />
++          <HostStateView onManageConnections={clientOnly ? () => setBrowseClientOnly(true) : undefined} />
+         )
+       ) : (
+         <AccountWelcomeView onContinue={welcome.finish} />
+       )}
+-      {!welcome.shown && accessSetup !== null && showsChat ? null : <div className="window-drag drag" />}
+-      <MainPrompts ready={!welcome.shown && accessSetup !== null} />
++      {!welcomeShown && !needsAccess && showsChat ? null : <div className="window-drag drag" />}
++      <MainPrompts ready={!welcomeShown && !needsAccess} />
+       <Sheet open={showAccess} onClose={() => setShowAccess(false)} width={660} height={Math.min(820, window.innerHeight - 80)}>
+         <ModalHeader icon="hand.raised" title={tr(`Computer access`)} />
+         <ComputerAccessView onContinue={(ready) => { finishAccess(ready, false); setShowAccess(false) }} />
+@@ -225,10 +235,11 @@
+   computerId: string
+ }
+
+-function ChatSplitView() {
++function ChatSplitView({ initialPage }: { initialPage?: AppPage }) {
+   const tr = useTr()
+   const app = useApp()
+   const ssh = useSSH()
++  const direct = useDirect()
+   const connecting = ssh.state.profiles.some((p) => isSSHConnecting(ssh.status(p.id))) || [...app.stores.values()].some((s) => s.shownConnection.kind === 'connecting')
+   const [listHidden, setListHidden] = usePref(prefs.listHidden)
+   const [botsByComputer, setBotsByComputer] = usePref(prefs.botsByComputer)
+@@ -248,7 +259,7 @@
+   const [editing, setEditing] = useState<EditTarget | null>(null)
+   const [confirmDelete, setConfirmDelete] = useState<BotTarget | null>(null)
+   const [newSessionBot, setNewSessionBot] = useState<BotTarget | null>(null)
+-  const [page, setPage] = useState<AppPage>('bots')
++  const [page, setPage] = useState<AppPage>(initialPage ?? 'bots')
+   // The Settings entry's page. Computers, Network and Usage have entries of their own.
+   const [settingsPage, setSettingsPage] = useState<SettingsPage>('general')
+   const openVoiceSettings = useCallback(() => {
+@@ -384,7 +395,7 @@
+         if (c.kind === 'search') setSearching(true)
+         // Without a conversation in sight there is nothing to find in: ⌘F searches the bots instead.
+         if (c.kind === 'find') page === 'bots' && app.selection ? find.open() : setSearching(true)
+-        if (c.kind === 'networkSettings') setPage('network')
++        if (c.kind === 'networkSettings' && !window.codync.clientOnly) setPage('network')
+         if (c.kind === 'toggleSidebar') setListHidden(!prefs.listHidden.get())
+         // The window's own handler selects the bot; its chat is on the Bots page.
+         if (c.kind === 'openBot') setPage('bots')
+@@ -498,7 +509,7 @@
+         <ChatView key={refKey(selected)} botId={selected.botId} />
+       </StoreContext.Provider>
+     )
+-  } else if (!onlineStores.length && ssh.state.profiles.length) {
++  } else if (!onlineStores.length && (ssh.state.profiles.length || direct.state.computers.length)) {
+     detail = <StartupRecovery manage={() => setPage('computers')} />
+   } else {
+     detail = (
+diff --git a/apps/desktop/src/renderer/views/HostStateView.tsx b/apps/desktop/src/renderer/views/HostStateView.tsx
+--- a/apps/desktop/src/renderer/views/HostStateView.tsx
++++ b/apps/desktop/src/renderer/views/HostStateView.tsx
+@@ -1,21 +1,38 @@
+-import type { ReactElement } from 'react'
++import { useState, type ReactElement } from 'react'
+ import { fill } from '@shared/fill'
+ import { CharacterAvatar, type Mood } from '../components/Avatar'
+ import { Button } from '../components/Controls'
+ import { Icon } from '../components/Icon'
++import { HStack } from '../components/Stack'
+ import { Text } from '../components/Text'
+ import { useTr } from '../lib/use-language'
+ import { palette, rgbHex, useDark } from '../lib/theme'
+ import { useApp } from '../store/context'
++import { PairRemoteSheet } from './settings/PairRemoteSheet'
+
+ const isMac = window.codync.platform === 'darwin'
+
+ /** What stands between this computer and the chat, with the one action that fixes it. */
+-export function HostStateView({ compact = false }: { compact?: boolean }) {
++export function HostStateView({ compact = false, onManageConnections }: { compact?: boolean; onManageConnections?: () => void }) {
+   const tr = useTr()
+   const app = useApp()
++  const [pairOpen, setPairOpen] = useState(false)
+   const state = app.host.state
+   switch (state.kind) {
++    case 'disabled':
++      return (
++        <>
++          <EmptyState
++            compact={compact}
++            icon="wifi"
++            title="Client-only mode"
++            message="Local host, telemetry, auto-updates and cloud sign-in are disabled. Pair a remote computer over LAN or Tailscale to begin."
++            action={['Pair remote computer', () => setPairOpen(true)]}
++            secondaryAction={!compact && onManageConnections ? ['Open connections & settings', onManageConnections] : undefined}
++          />
++          <PairRemoteSheet open={pairOpen} onClose={() => setPairOpen(false)} />
++        </>
++      )
+     case 'notInstalled':
+       return <EmptyState compact={compact} icon={<HostBot compact={compact} mood="idle" />} title={tr('Set up this {device}').replaceAll('{device}', () => isMac ? tr('Mac') : tr('computer'))} message={tr('Codync runs your coding agents through the host, a small background service on this {device}.').replaceAll('{device}', () => isMac ? tr('Mac') : tr('computer'))} action={['Install host', () => window.codync.host.install()]} />
+     case 'missingBinary':
+@@ -54,17 +71,26 @@
+ }
+
+ /** A quiet placeholder for an empty screen: icon (an SF Symbol name or artwork), title, an optional line of help and an optional action. */
+-export function EmptyState({ icon, title, message, action, compact = false }: { icon: string | ReactElement; title: string; message?: string; action?: [string, () => void]; compact?: boolean }) {
++export function EmptyState({ icon, title, message, action, secondaryAction, compact = false }: { icon: string | ReactElement; title: string; message?: string; action?: [string, () => void]; secondaryAction?: [string, () => void]; compact?: boolean }) {
+   const tr = useTr()
+   return (
+     <div className={`empty-state ${compact ? 'local-recovery' : ''}`}>
+       {typeof icon === 'string' ? <Icon name={icon} size={compact ? 22 : 36} weight="light" color="var(--tertiary)" /> : icon}
+       <Text as="div" size={compact ? 'callout' : 'title3'} weight="semibold" tone="text">{tr(title)}</Text>
+       {message ? <Text as="div" size="callout" tone="secondary" className="empty-state-message">{tr(message)}</Text> : null}
+-      {action ? (
+-        <Button kind={compact ? 'secondary' : 'primary'} onClick={action[1]} className="empty-state-action">
+-          {action[0]}
+-        </Button>
++      {action || secondaryAction ? (
++        <HStack gap={10} className="empty-state-action">
++          {action ? (
++            <Button kind={compact ? 'secondary' : 'primary'} onClick={action[1]}>
++              {action[0]}
++            </Button>
++          ) : null}
++          {secondaryAction ? (
++            <Button kind="secondary" onClick={secondaryAction[1]}>
++              {secondaryAction[0]}
++            </Button>
++          ) : null}
++        </HStack>
+       ) : null}
+     </div>
+   )
+diff --git a/apps/desktop/src/renderer/views/MainPrompts.tsx b/apps/desktop/src/renderer/views/MainPrompts.tsx
+--- a/apps/desktop/src/renderer/views/MainPrompts.tsx
++++ b/apps/desktop/src/renderer/views/MainPrompts.tsx
+@@ -9,7 +9,9 @@
+ /** What may come up over the chat window once it's `ready` (past the welcome and setup). */
+ export function MainPrompts({ ready }: { ready: boolean }) {
+   // Decided here, mounted from the start: at mount, before the welcome can finish.
+-  const whatsNew = useWhatsNew(ready)
++  const clientOnly = window.codync.clientOnly
++  const whatsNew = useWhatsNew(ready && !clientOnly)
++  if (clientOnly) return null
+   return (
+     <>
+       {ready ? <><StarPrompt /><KofiPrompt held={whatsNew.open} /><MoveComputerPrompt /><JoinAccountPrompt /><DeleteAccountPrompt /></> : null}
+diff --git a/apps/desktop/src/renderer/views/NavRail.tsx b/apps/desktop/src/renderer/views/NavRail.tsx
+--- a/apps/desktop/src/renderer/views/NavRail.tsx
++++ b/apps/desktop/src/renderer/views/NavRail.tsx
+@@ -43,9 +43,10 @@
+  */
+ export function NavRail({ page, go, dots, approvals, workflows }: { page: AppPage; go: (page: AppPage) => void; dots: Partial<Record<AppPage, Dot | null>>; approvals: number; workflows: boolean }) {
+   const tr = useTr()
++  const clientOnly = window.codync.clientOnly
+   return (
+     <nav className="nav-rail drag">
+-      {ENTRIES.filter((entry) => workflows || entry.id !== 'workflows').map(({ id, title, icon }) => (
++      {ENTRIES.filter((entry) => (workflows || entry.id !== 'workflows') && (!clientOnly || entry.id !== 'network')).map(({ id, title, icon }) => (
+         <button key={id} data-page={id} className={`nav-rail-entry no-drag ${id === page ? 'selected' : ''}`} title={tr(title)} aria-label={tr(title)} aria-current={id === page ? 'page' : undefined} onClick={() => go(id)}>
+           <Icon name={icon} size={16} weight="medium" />
+           {dots[id] ? <span className="nav-rail-dot"><NotificationDot dot={dots[id]} /></span> : null}
+@@ -53,12 +54,12 @@
+         </button>
+       ))}
+       <span className="nav-rail-space" />
+-      <AccountNotice />
+-      <UpdateBadge size={32} />
++      {clientOnly ? null : <AccountNotice />}
++      {clientOnly ? null : <UpdateBadge size={32} />}
+       <button data-page="settings" className={`nav-rail-entry no-drag ${page === 'settings' ? 'selected' : ''}`} title={tr('Settings')} aria-label={tr('Settings')} aria-current={page === 'settings' ? 'page' : undefined} onClick={() => go('settings')}>
+         <Icon name="gearshape" size={16} weight="medium" />
+       </button>
+-      <AccountButton />
++      {clientOnly ? null : <AccountButton />}
+     </nav>
+   )
+ }
+diff --git a/apps/desktop/src/renderer/views/StartupRecovery.tsx b/apps/desktop/src/renderer/views/StartupRecovery.tsx
+--- a/apps/desktop/src/renderer/views/StartupRecovery.tsx
++++ b/apps/desktop/src/renderer/views/StartupRecovery.tsx
+@@ -1,9 +1,13 @@
+ import { isSSHConnecting } from '@shared/ssh-startup'
+-import { Button, Spinner } from '../components/Controls'
++import { Button, IconButton, Spinner } from '../components/Controls'
+ import { Icon } from '../components/Icon'
++import { VStack } from '../components/Stack'
+ import { Text } from '../components/Text'
+ import { useApp } from '../store/context'
++import { useDirect } from '../store/direct-attachments'
++import { ComputerBadge } from './ComputerBadge'
+ import { HostStateView } from './HostStateView'
++import { statusText } from './settings/parts'
+ import { SSHRow } from './settings/SSHRow'
+ import { useSSH } from './settings/ssh-model'
+ import './startup-recovery.css'
+@@ -15,7 +19,10 @@
+   const tr = useTr()
+   const app = useApp()
+   const ssh = useSSH()
+-  const connecting = ssh.state.profiles.some((p) => isSSHConnecting(ssh.status(p.id)))
++  const direct = useDirect()
++  const connecting =
++    ssh.state.profiles.some((p) => isSSHConnecting(ssh.status(p.id))) ||
++    [...app.stores.values()].some((s) => s.shownConnection.kind === 'connecting')
+   return (
+     <div className="startup-recovery">
+       <div className="detail-drag drag" />
+@@ -26,12 +33,35 @@
+         </div>
+         <Text as="div" tone="secondary">{tr(`Your bots will appear once a computer is connected.`)}</Text>
+         <div className="startup-recovery-profiles">
++          {direct.state.computers.map((c) => {
++            const store = app.store(c.id)
++            const status = store ? statusText(store) : 'Connecting…'
++            return (
++              <div key={c.id} className="settings-card settings-appear">
++                <div className="settings-row">
++                  <ComputerBadge computer={{ id: c.id, name: c.name, signKey: c.signKey, urls: c.urls, device: c.device ?? null }} size={22} />
++                  <VStack grow className="settings-stack">
++                    <Text size="callout" weight="medium">{store?.hostName ?? c.name}</Text>
++                    <Text size="caption" tone="secondary">{`${tr('Direct E2E')} · ${tr(status)}`}</Text>
++                  </VStack>
++                  <IconButton
++                    title="Reconnect"
++                    icon="arrow.clockwise"
++                    onClick={() => {
++                      direct.reconnect(c.id)
++                      store?.restartStream()
++                    }}
++                  />
++                </div>
++              </div>
++            )
++          })}
+           {ssh.state.profiles.map((p) => (
+             <SSHRow key={p.id} profile={p} status={ssh.status(p.id)} attached={ssh.state.attachments.some((a) => a.profileId === p.id)} edit={manage} />
+           ))}
+         </div>
+         <Button kind="secondary" onClick={manage}>Manage computers</Button>
+-        {app.host.state.kind !== 'running' ? <HostStateView compact /> : null}
++        {app.host.state.kind !== 'running' && app.host.state.kind !== 'disabled' ? <HostStateView compact /> : null}
+       </div>
+     </div>
+   )
+diff --git a/apps/desktop/src/renderer/views/island-summary.ts b/apps/desktop/src/renderer/views/island-summary.ts
+--- a/apps/desktop/src/renderer/views/island-summary.ts
++++ b/apps/desktop/src/renderer/views/island-summary.ts
+@@ -37,12 +37,18 @@
+
+ function islandSummary(app: AppModel): IslandSummary {
+   const many = app.computers.length > 1
++  const usageSource =
++    app.local ??
++    app.computers
++      .map((c) => app.store(c.id))
++      .find((s) => s && s.connection.kind === 'online' && s.usage.providers.length > 0) ??
++    null
+   return {
+     bots: app.roster
+       .filter((i) => !isGroup(i.bot))
+       .map((i) => islandBot(i.store, i.bot, refKey(i.ref), many ? `${i.bot.name} · ${i.computer.name}` : i.bot.name)),
+     permissions: app.roster.flatMap(pendingCards),
+-    usage: app.local?.usage.providers ?? [],
++    usage: usageSource?.usage.providers ?? [],
+   }
+ }
+
+diff --git a/apps/desktop/src/renderer/views/settings/ComputersView.tsx b/apps/desktop/src/renderer/views/settings/ComputersView.tsx
+--- a/apps/desktop/src/renderer/views/settings/ComputersView.tsx
++++ b/apps/desktop/src/renderer/views/settings/ComputersView.tsx
+@@ -24,6 +24,7 @@
+ import { useJoinRemoves, useLeaveRemoves } from '../use-join-removes'
+ import { cloudStatusLine } from '../../lib/relay-copy'
+ import { CodyncCloudSection } from './CodyncCloudSection'
++import { DirectComputersSection } from './DirectComputersSection'
+ import { CodyncVersionRow } from './CodyncVersionRow'
+ import { NameDialog, type Naming } from '../NameDialog'
+ import { useTr } from '../../lib/use-language'
+@@ -36,7 +37,7 @@
+
+ /**
+  * Computers this app manages (itself and SSH), with their account, relay and authorized devices;
+- * SSH profiles; and the account's other computers.
++ * direct E2E connections; SSH profiles; and the account's other computers.
+  */
+ export function ComputersView() {
+   const tr = useTr()
+@@ -44,6 +45,7 @@
+   const account = useAccount()
+   const sshState = useSSH()
+   const cloud = useModel(app.cloud)
++  const clientOnly = window.codync.clientOnly
+   const [editing, setEditing] = useState<{ profile: SSHProfile; isNew: boolean } | null>(null)
+   const [removing, setRemoving] = useState<CloudComputer | null>(null)
+   const removingOlder = removing !== null && cloud.isOlderCopy(removing)
+@@ -63,39 +65,45 @@
+           <ManagedComputerCard key={store.computer.id} store={store} ssh={sshState.isSSH(store.computer.id)} />
+         ))}
+
+-        <div className="settings-ssh">
+-          <SectionHeader title="Over SSH">
+-            {sshState.config?.access === 'denied' ? (
+-              <IconButton title="Find computers in your SSH config" icon="magnifyingglass" onClick={() => void sshState.answerConfig('allowed')} />
++        <DirectComputersSection />
++
++        {clientOnly ? null : (
++          <div className="settings-ssh">
++            <SectionHeader title="Over SSH">
++              {sshState.config?.access === 'denied' ? (
++                <IconButton title="Find computers in your SSH config" icon="magnifyingglass" onClick={() => void sshState.answerConfig('allowed')} />
++              ) : null}
++              <IconButton title="Add SSH computer" icon="plus" onClick={() => addSSH('')} />
++            </SectionHeader>
++            <Reveal show={sshState.state.profiles.length === 0}>
++              <Text as="div" size="callout" tone="secondary">
++                {tr('Run bots on another computer you reach with SSH. It needs codync-host installed; your SSH keys stay on {name}.').replaceAll('{name}', tr(thisMac))}
++              </Text>
++            </Reveal>
++            {sshState.state.profiles.map((profile) => (
++              <SSHRow key={profile.id} profile={profile} status={sshState.status(profile.id)} edit={() => setEditing({ profile, isNew: false })} />
++            ))}
++            <SSHConfigSuggestions add={addSSH} />
++          </div>
++        )}
++
++        {clientOnly ? null : <CodyncCloudSection />}
++
++        {clientOnly ? null : (
++          <div>
++            <SectionHeader title="Other computers in your account">
++              {account.isSignedIn ? <IconButton title="Refresh" icon="arrow.clockwise" onClick={() => void cloud.refresh()} /> : null}
++            </SectionHeader>
++            {!account.isSignedIn ? (
++              <Text as="div" size="callout" tone="secondary">{tr(`Sign in to see the other computers in your account.`)}</Text>
++            ) : others.length === 0 ? (
++              <Text as="div" size="callout" tone="secondary">{tr(`No other computers in your account yet.`)}</Text>
+             ) : null}
+-            <IconButton title="Add SSH computer" icon="plus" onClick={() => addSSH('')} />
+-          </SectionHeader>
+-          <Reveal show={sshState.state.profiles.length === 0}>
+-            <Text as="div" size="callout" tone="secondary">
+-              {tr('Run bots on another computer you reach with SSH. It needs codync-host installed; your SSH keys stay on {name}.').replaceAll('{name}', tr(thisMac))}
+-            </Text>
+-          </Reveal>
+-          {sshState.state.profiles.map((profile) => (
+-            <SSHRow key={profile.id} profile={profile} status={sshState.status(profile.id)} edit={() => setEditing({ profile, isNew: false })} />
+-          ))}
+-          <SSHConfigSuggestions add={addSSH} />
+-        </div>
+-
+-        <CodyncCloudSection />
+-
+-        <div>
+-          <SectionHeader title="Other computers in your account">
+-            {account.isSignedIn ? <IconButton title="Refresh" icon="arrow.clockwise" onClick={() => void cloud.refresh()} /> : null}
+-          </SectionHeader>
+-          {!account.isSignedIn ? (
+-            <Text as="div" size="callout" tone="secondary">{tr(`Sign in to see the other computers in your account.`)}</Text>
+-          ) : others.length === 0 ? (
+-            <Text as="div" size="callout" tone="secondary">{tr(`No other computers in your account yet.`)}</Text>
+-          ) : null}
+-          {others.map((computer) => (
+-            <AccountComputerRow key={computer.computerId} computer={computer} olderCopy={cloud.isOlderCopy(computer)} onRemove={() => setRemoving(computer)} />
+-          ))}
+-        </div>
++            {others.map((computer) => (
++              <AccountComputerRow key={computer.computerId} computer={computer} olderCopy={cloud.isOlderCopy(computer)} onRemove={() => setRemoving(computer)} />
++            ))}
++          </div>
++        )}
+       </VStack>
+
+       <Sheet open={editing !== null} onClose={() => setEditing(null)} width={460}>
+diff --git a/apps/desktop/src/renderer/views/settings/DirectComputersSection.tsx b/apps/desktop/src/renderer/views/settings/DirectComputersSection.tsx
+new file mode 100644
+--- /dev/null
++++ b/apps/desktop/src/renderer/views/settings/DirectComputersSection.tsx
+@@ -0,0 +1,164 @@
++import { useState } from 'react'
++import { normalizeDirectURLs, type DirectComputer } from '@shared/direct'
++import { Button, CardSection, IconButton, Reveal } from '../../components/Controls'
++import { Dialog, ModalHeader, Sheet } from '../../components/Overlay'
++import { HStack, Spacer, VStack } from '../../components/Stack'
++import { Text } from '../../components/Text'
++import { useModel } from '../../lib/observable'
++import { useTr } from '../../lib/use-language'
++import { useApp } from '../../store/context'
++import type { BotStore } from '../../store/bot-store'
++import { useDirect } from '../../store/direct-attachments'
++import { ComputerBadge } from '../ComputerBadge'
++import { PairRemoteSheet } from './PairRemoteSheet'
++import { SectionHeader, statusText } from './parts'
++
++/** Paired remote hosts reached directly over LAN or Tailscale E2E `/channel` (no SSH, no cloud account). */
++export function DirectComputersSection() {
++  const tr = useTr()
++  const app = useApp()
++  const direct = useDirect()
++  const [pairingOpen, setPairingOpen] = useState(false)
++  const [editing, setEditing] = useState<DirectComputer | null>(null)
++  const [removing, setRemoving] = useState<DirectComputer | null>(null)
++
++  return (
++    <div>
++      <SectionHeader title="Direct connections">
++        <IconButton title="Pair remote computer" icon="plus" onClick={() => setPairingOpen(true)} />
++      </SectionHeader>
++      <Reveal show={direct.state.computers.length === 0}>
++        <Text as="div" size="callout" tone="secondary">
++          {tr('Pair directly with a remote codync-host over Wi-Fi or Tailscale using end-to-end encryption — no SSH or Codync account required.')}
++        </Text>
++      </Reveal>
++      {direct.state.computers.map((computer) => (
++        <DirectComputerRow
++          key={computer.id}
++          computer={computer}
++          store={app.store(computer.id) ?? null}
++          onEdit={() => setEditing(computer)}
++          onRemove={() => setRemoving(computer)}
++          onReconnect={() => {
++            direct.reconnect(computer.id)
++            app.store(computer.id)?.restartStream()
++          }}
++        />
++      ))}
++
++      <PairRemoteSheet open={pairingOpen} onClose={() => setPairingOpen(false)} />
++      <EditAddressesSheet computer={editing} onClose={() => setEditing(null)} />
++      <Dialog
++        open={removing !== null}
++        title={tr('Remove {name}?').replaceAll('{name}', removing?.name ?? 'computer')}
++        message={tr('Removes this direct pairing from this device. You can pair again later with a new pairing link.')}
++        actions={removing ? [{ title: 'Remove', destructive: true, action: () => void direct.remove(removing.id) }] : []}
++        onClose={() => setRemoving(null)}
++      />
++    </div>
++  )
++}
++
++function DirectComputerRow({
++  computer,
++  store,
++  onEdit,
++  onRemove,
++  onReconnect,
++}: {
++  computer: DirectComputer
++  store: BotStore | null
++  onEdit: () => void
++  onRemove: () => void
++  onReconnect: () => void
++}) {
++  const tr = useTr()
++  const app = useApp()
++  useModel(store)
++  const status = store ? statusText(store) : 'Connecting…'
++  const problem = store ? store.connection.kind === 'offline' || store.connection.kind === 'unauthorized' : false
++  const addressLine = computer.urls.join(' · ')
++  return (
++    <div className="settings-card settings-appear">
++      <div className="settings-row">
++        <ComputerBadge computer={{ id: computer.id, name: computer.name, signKey: computer.signKey, urls: computer.urls, device: computer.device ?? null }} size={22} />
++        <VStack grow className="settings-stack">
++          <Text size="callout" weight="medium">{store?.hostName ?? computer.name}</Text>
++          <Text size="caption" tone={problem ? 'attention' : 'secondary'}>
++            {`${tr('Direct E2E')} · ${tr(status)}`}
++          </Text>
++          {addressLine ? (
++            <Text size="caption" tone="tertiary" mono truncate className="selectable">
++              {addressLine}
++            </Text>
++          ) : null}
++        </VStack>
++        {store?.screen ? (
++          <IconButton title="Screen" icon="display" disabled={!app.canOpenScreen(store)} onClick={() => app.openScreen(computer.id)} />
++        ) : null}
++        <IconButton title="Reconnect" icon="arrow.clockwise" onClick={onReconnect} />
++        <IconButton title="Edit addresses" icon="pencil" onClick={onEdit} />
++        <IconButton title="Remove" icon="trash" onClick={onRemove} />
++      </div>
++    </div>
++  )
++}
++
++function EditAddressesSheet({ computer, onClose }: { computer: DirectComputer | null; onClose: () => void }) {
++  const tr = useTr()
++  const direct = useDirect()
++  const [text, setText] = useState('')
++  const [error, setError] = useState<string | null>(null)
++  const [lastId, setLastId] = useState<string | null>(null)
++
++  if (computer && computer.id !== lastId) {
++    setLastId(computer.id)
++    setText(computer.urls.join(', '))
++    setError(null)
++  } else if (!computer && lastId !== null) {
++    setLastId(null)
++  }
++
++  const save = async () => {
++    if (!computer) return
++    const urls = normalizeDirectURLs(text.split(/[,\n]+/))
++    if (urls.length === 0) return setError(tr('Enter at least one valid host:port or http(s):// URL.'))
++    await direct.updateUrls(computer.id, urls)
++    onClose()
++  }
++
++  return (
++    <Sheet open={computer !== null} onClose={onClose} width={460}>
++      <VStack className="settings-ssh-editor" onKeyDown={(e) => e.key === 'Enter' && e.target instanceof HTMLInputElement && void save()}>
++        <ModalHeader icon="wifi" title={tr('Direct addresses')} trailing={<IconButton title="Save" icon="checkmark" onClick={() => void save()} />} />
++        <VStack gap={16} className="settings-ssh-editor-body">
++          <CardSection footer="Comma-separated LAN or Tailscale addresses (e.g. http://192.168.1.10:19222, http://100.64.0.10:19222).">
++            <HStack gap={12} className="settings-row">
++              <Text tone="text">{tr('Addresses')}</Text>
++              <input
++                className="settings-field"
++                aria-label={tr('Addresses')}
++                placeholder="100.64.0.10:19222"
++                value={text}
++                spellCheck={false}
++                autoFocus
++                onChange={(e) => {
++                  setText(e.target.value)
++                  setError(null)
++                }}
++              />
++            </HStack>
++          </CardSection>
++          <Reveal show={error !== null}>
++            <Text size="caption" tone="danger">{error}</Text>
++          </Reveal>
++          <HStack gap={8}>
++            <Spacer />
++            <Button kind="secondary" onClick={onClose}>Cancel</Button>
++            <Button onClick={() => void save()}>Save</Button>
++          </HStack>
++        </VStack>
++      </VStack>
++    </Sheet>
++  )
++}
+diff --git a/apps/desktop/src/renderer/views/settings/PairRemoteSheet.tsx b/apps/desktop/src/renderer/views/settings/PairRemoteSheet.tsx
+new file mode 100644
+--- /dev/null
++++ b/apps/desktop/src/renderer/views/settings/PairRemoteSheet.tsx
+@@ -0,0 +1,144 @@
++import { useEffect, useState } from 'react'
++import { formatCheckCode, parsePairingLink } from '@shared/direct'
++import { Button, CardSection, Reveal, Spinner } from '../../components/Controls'
++import { ModalHeader, Sheet } from '../../components/Overlay'
++import { HStack, Spacer, VStack } from '../../components/Stack'
++import { Text } from '../../components/Text'
++import { useTr } from '../../lib/use-language'
++import { useDirect } from '../../store/direct-attachments'
++
++/** Sheet to pair directly with a remote `codync-host` over LAN or Tailscale using a `codync://pair` link (no SSH, no cloud account). */
++export function PairRemoteSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
++  const tr = useTr()
++  const direct = useDirect()
++  const [link, setLink] = useState('')
++  const [addressOverride, setAddressOverride] = useState('')
++  const [localError, setLocalError] = useState<string | null>(null)
++  const pairing = direct.state.pairing
++
++  const busy = pairing.kind === 'connecting' || pairing.kind === 'waitingApproval'
++  const preview = link.trim() ? parsePairingLink(link, addressOverride) : null
++
++  useEffect(() => {
++    if (!open) {
++      setLocalError(null)
++    }
++  }, [open])
++
++  const close = () => {
++    if (busy) direct.cancelPair()
++    setLocalError(null)
++    onClose()
++  }
++
++  const startPairing = async () => {
++    setLocalError(null)
++    const parsed = parsePairingLink(link, addressOverride)
++    if (!parsed.ok) return setLocalError(parsed.message)
++    const result = await direct.pair({ link, addressOverride: addressOverride.trim() || undefined })
++    if (result.ok) {
++      setLink('')
++      setAddressOverride('')
++      setLocalError(null)
++      onClose()
++    } else {
++      setLocalError(result.message)
++    }
++  }
++
++  const liveError = preview && !preview.ok && preview.reason === 'networkInvite' ? preview.message : null
++  const errorMessage = localError ?? liveError ?? (pairing.kind === 'error' ? pairing.message : null)
++
++  return (
++    <Sheet open={open} onClose={close} width={480}>
++      <VStack className="settings-ssh-editor" onKeyDown={(e) => e.key === 'Enter' && e.target instanceof HTMLInputElement && !busy && void startPairing()}>
++        <ModalHeader icon="wifi" title={tr('Pair remote computer')} />
++        <VStack gap={16} className="settings-ssh-editor-body">
++          {pairing.kind === 'waitingApproval' ? (
++            <CardSection>
++              <VStack align="center" gap={12} style={{ padding: '12px 4px' }}>
++                <Text size="callout" weight="medium">{tr('Approve on {name}').replaceAll('{name}', pairing.name)}</Text>
++                <Text size="title" weight="semibold" mono className="selectable" style={{ letterSpacing: '0.14em' }}>
++                  {formatCheckCode(pairing.checkCode)}
++                </Text>
++                <Text size="caption" tone="secondary" className="settings-centered">
++                  {tr('Confirm this 6-digit code in Codync on the remote computer, or run `codync-host access approve {code}` there.').replaceAll('{code}', pairing.checkCode)}
++                </Text>
++                <HStack gap={8} align="center">
++                  <Spinner size={14} />
++                  <Text size="caption" tone="secondary">{tr('Waiting for approval…')}</Text>
++                </HStack>
++                <Button kind="secondary" onClick={close}>Cancel</Button>
++              </VStack>
++            </CardSection>
++          ) : (
++            <>
++              <CardSection footer="Run `codync-host pair --json` on the remote computer and paste the full JSON output or `codync://pair` link.">
++                <HStack gap={12} className="settings-row">
++                  <Text tone="text">{tr('Pairing link or JSON')}</Text>
++                  <input
++                    className="settings-field"
++                    aria-label={tr('Pairing link or JSON')}
++                    placeholder={tr('codync://pair?v=3&... or pair --json')}
++                    value={link}
++                    disabled={busy}
++                    spellCheck={false}
++                    autoFocus
++                    onChange={(e) => {
++                      setLink(e.target.value)
++                      setLocalError(null)
++                    }}
++                  />
++                </HStack>
++                <HStack gap={12} className="settings-row">
++                  <Text tone="text">{tr('Address (optional)')}</Text>
++                  <input
++                    className="settings-field"
++                    aria-label={tr('Address (optional)')}
++                    placeholder="100.64.0.10:19222"
++                    value={addressOverride}
++                    disabled={busy}
++                    spellCheck={false}
++                    onChange={(e) => {
++                      setAddressOverride(e.target.value)
++                      setLocalError(null)
++                    }}
++                  />
++                </HStack>
++              </CardSection>
++
++              <Reveal show={preview !== null && preview.ok}>
++                {preview?.ok ? (
++                  <CardSection>
++                    <VStack gap={4}>
++                      <Text size="callout" weight="medium">{preview.value.name}</Text>
++                      <Text size="caption" tone="secondary" mono className="selectable">
++                        {preview.value.urls.join(' · ')}
++                      </Text>
++                    </VStack>
++                  </CardSection>
++                ) : null}
++              </Reveal>
++
++              <Text size="caption" tone="secondary">
++                {tr('Connects directly over end-to-end encrypted WebSocket (/channel) without SSH or a Codync account. The remote computer must not be claimed in a Codync account.')}
++              </Text>
++
++              <Reveal show={errorMessage !== null}>
++                <Text size="caption" tone="danger">{errorMessage ? tr(errorMessage) : null}</Text>
++              </Reveal>
++
++              <HStack gap={8} align="center">
++                <Spacer />
++                <Button kind="secondary" onClick={close}>Cancel</Button>
++                <Button onClick={() => void startPairing()} disabled={busy || !link.trim()}>
++                  {busy ? tr('Connecting…') : tr('Pair')}
++                </Button>
++              </HStack>
++            </>
++          )}
++        </VStack>
++      </VStack>
++    </Sheet>
++  )
++}
+diff --git a/apps/desktop/src/renderer/views/settings/ResetSection.tsx b/apps/desktop/src/renderer/views/settings/ResetSection.tsx
+--- a/apps/desktop/src/renderer/views/settings/ResetSection.tsx
++++ b/apps/desktop/src/renderer/views/settings/ResetSection.tsx
+@@ -33,12 +33,27 @@
+ /** Erases Codync on this computer (the main process's `resetAllData`), from Settings or the menu bar's Reset all data…. */
+ export function ResetAllDataDialogs({ open, onClose }: { open: boolean; onClose: () => void }) {
+   const tr = useTr()
++  const clientOnly = window.codync.clientOnly
+   return (
+     <ConfirmTwice
+       open={open}
+       onClose={onClose}
+-      ask={{ title: tr('Reset all data?'), message: tr("Signs out every account and deletes this computer's bots, conversations, keys and settings. Codync then starts over from the welcome screen."), button: 'Reset everything' }}
+-      final={{ title: tr("Delete all of Codync's data for good?"), message: tr("This can't be undone."), button: 'Delete everything' }}
++      ask={clientOnly
++        ? {
++            title: tr('Reset client data?'),
++            message: tr('Clears this client’s preferences, device key, and paired computer list. Remote computers and any local ~/.codync host data stay untouched.'),
++            button: 'Reset client data',
++          }
++        : {
++            title: tr('Reset all data?'),
++            message: tr("Signs out every account and deletes this computer's bots, conversations, keys and settings. Codync then starts over from the welcome screen."),
++            button: 'Reset everything',
++          }}
++      final={{
++        title: tr(clientOnly ? 'Delete client data for good?' : "Delete all of Codync's data for good?"),
++        message: tr("This can't be undone."),
++        button: clientOnly ? 'Delete client data' : 'Delete everything',
++      }}
+       run={() => void window.codync.app.resetAllData()}
+     />
+   )
+diff --git a/apps/desktop/src/renderer/views/settings/SettingsView.tsx b/apps/desktop/src/renderer/views/settings/SettingsView.tsx
+--- a/apps/desktop/src/renderer/views/settings/SettingsView.tsx
++++ b/apps/desktop/src/renderer/views/settings/SettingsView.tsx
+@@ -49,30 +49,37 @@
+
+ /** The pages with an entry of their own in the window's rail: each shows alone, without the sidebar. */
+ const OWN_ENTRY: readonly SettingsPage[] = ['computers', 'network', 'usage']
++const CLIENT_ONLY_HIDDEN: readonly SettingsPage[] = ['access', 'updates', 'network']
+
+ /** One settings page under its title; `setPage` turns the Settings entry's sidebar to another of its pages. */
+ export function SettingsView({ page, setPage }: { page: SettingsPage; setPage: (page: SettingsPage) => void }) {
+   const tr = useTr()
+-  const current = pages.find((p) => p.id === page)!
+-  const listed = pages.filter((p) => !OWN_ENTRY.includes(p.id))
+-  useScreenViewed(pageScreens[page])
++  const clientOnly = window.codync.clientOnly
++  const effectivePage: SettingsPage = clientOnly && CLIENT_ONLY_HIDDEN.includes(page) ? 'general' : page
++  const current = pages.find((p) => p.id === effectivePage)!
++  const listed = pages.filter((p) => !OWN_ENTRY.includes(p.id) && (!clientOnly || !CLIENT_ONLY_HIDDEN.includes(p.id)))
++  useScreenViewed(pageScreens[effectivePage])
+   return (
+     <div className="settings">
+-      {OWN_ENTRY.includes(page) ? null : (
++      {OWN_ENTRY.includes(effectivePage) ? null : (
+         <nav className="settings-sidebar">
+-          {['Personal', thisComputer].map((group) => (
+-            <Fragment key={group}>
+-              <div className="settings-group">{tr(group)}</div>
+-              {listed.filter((p) => p.group === group).map((item) => (
+-                <button key={item.id} className={`settings-item ${item.id === page ? 'selected' : ''}`} aria-current={item.id === page ? 'page' : undefined} onClick={() => setPage(item.id)}>
+-                  <IconSlot width={18} tone="secondary">
+-                    <Icon name={item.icon} size={13} />
+-                  </IconSlot>
+-                  <Text truncate grow>{tr(item.title)}</Text>
+-                </button>
+-              ))}
+-            </Fragment>
+-          ))}
++          {['Personal', thisComputer].map((group) => {
++            const items = listed.filter((p) => p.group === group)
++            if (!items.length) return null
++            return (
++              <Fragment key={group}>
++                <div className="settings-group">{tr(group)}</div>
++                {items.map((item) => (
++                  <button key={item.id} className={`settings-item ${item.id === effectivePage ? 'selected' : ''}`} aria-current={item.id === effectivePage ? 'page' : undefined} onClick={() => setPage(item.id)}>
++                    <IconSlot width={18} tone="secondary">
++                      <Icon name={item.icon} size={13} />
++                    </IconSlot>
++                    <Text truncate grow>{tr(item.title)}</Text>
++                  </button>
++                ))}
++              </Fragment>
++            )
++          })}
+         </nav>
+       )}
+       <div className="settings-main">
+@@ -80,8 +87,8 @@
+           <Icon name={current.icon} size={30} weight="medium" />
+           <Text as="h2" size={24} weight="semibold" tone="text">{tr(current.title)}</Text>
+         </HStack>
+-        <div key={page} className="settings-page">
+-          <PageContent page={page} />
++        <div key={effectivePage} className="settings-page">
++          <PageContent page={effectivePage} />
+         </div>
+       </div>
+     </div>
+@@ -107,7 +114,11 @@
+         </StoreContext.Provider>
+       ) : (
+         <CardForm>
+-          <Text tone="secondary">{tr(isMac ? "Voice keys are kept by This Mac's host, which isn't running." : "Voice keys are kept by {computer}'s host, which isn't running.").replaceAll('{computer}', () => thisMac)}</Text>
++          <Text tone="secondary">
++            {window.codync.clientOnly
++              ? tr('Voice keys are stored on each remote host rather than in client-only mode.')
++              : tr(isMac ? "Voice keys are kept by This Mac's host, which isn't running." : "Voice keys are kept by {computer}'s host, which isn't running.").replaceAll('{computer}', () => thisMac)}
++          </Text>
+         </CardForm>
+       )
+     case 'usage':
+@@ -124,6 +135,7 @@
+ /** Account, window and app preferences. */
+ function GeneralSettings() {
+   const account = useAccount()
++  const clientOnly = window.codync.clientOnly
+   const [appearance, setAppearance] = useState<Appearance>('system')
+   useEffect(() => void window.codync.app.appearance().then(setAppearance), [])
+   const [textSize, setTextSize] = usePref(prefs.textSize)
+@@ -147,36 +159,38 @@
+
+   return (
+     <CardForm>
+-      <CardSection title="Account" footer={account.errorMessage}>
+-        <div className="settings-row">
+-          <Icon name="person.crop.circle" size={26} color="var(--secondary)" />
+-          <VStack grow className="settings-stack">
+-            <Text truncate>
+-              {account.isSignedIn ? (account.user?.email ?? tr(`Signed in`)) : tr(`Not signed in`)}
+-            </Text>
+-            <Text size="caption" tone="secondary">
+-              {account.isSignedIn ? tr(`Reach your computers from anywhere`) : tr(`Sign in to reach your computers from anywhere`)}
+-            </Text>
+-          </VStack>
+-          {account.isSignedIn ? (
+-            <Button kind="secondary" onClick={() => void account.signOut()} disabled={account.isBusy}>
+-              {account.isBusy ? 'Please wait…' : 'Sign out'}
+-            </Button>
+-          ) : (
+-            <>
+-              <Button kind="secondary" onClick={() => void account.signIn('apple')} disabled={account.isBusy}>
+-                Apple
++      {clientOnly ? null : (
++        <CardSection title="Account" footer={account.errorMessage}>
++          <div className="settings-row">
++            <Icon name="person.crop.circle" size={26} color="var(--secondary)" />
++            <VStack grow className="settings-stack">
++              <Text truncate>
++                {account.isSignedIn ? (account.user?.email ?? tr(`Signed in`)) : tr(`Not signed in`)}
++              </Text>
++              <Text size="caption" tone="secondary">
++                {account.isSignedIn ? tr(`Reach your computers from anywhere`) : tr(`Sign in to reach your computers from anywhere`)}
++              </Text>
++            </VStack>
++            {account.isSignedIn ? (
++              <Button kind="secondary" onClick={() => void account.signOut()} disabled={account.isBusy}>
++                {account.isBusy ? 'Please wait…' : 'Sign out'}
+               </Button>
+-              <Button kind="secondary" onClick={() => void account.signIn('google')} disabled={account.isBusy}>
+-                Google
+-              </Button>
+-              <Button kind="secondary" onClick={() => void account.signIn('github')} disabled={account.isBusy}>
+-                GitHub
+-              </Button>
+-            </>
+-          )}
+-        </div>
+-      </CardSection>
++            ) : (
++              <>
++                <Button kind="secondary" onClick={() => void account.signIn('apple')} disabled={account.isBusy}>
++                  Apple
++                </Button>
++                <Button kind="secondary" onClick={() => void account.signIn('google')} disabled={account.isBusy}>
++                  Google
++                </Button>
++                <Button kind="secondary" onClick={() => void account.signIn('github')} disabled={account.isBusy}>
++                  GitHub
++                </Button>
++              </>
++            )}
++          </div>
++        </CardSection>
++      )}
+       <CardSection title="Appearance">
+         <ValueRow label="Theme">
+           <ChoicePicker selection={appearance} options={[...APPEARANCES]} onChange={(value) => void window.codync.app.setAppearance(value).then(setAppearance)} />
+@@ -251,7 +265,7 @@
+           Open at login
+         </Switch>
+       </CardSection>
+-      <PrivacySettings />
++      {clientOnly ? null : <PrivacySettings />}
+       <BotTransferSection />
+       <HiddenBotsSection />
+       {/* One row a link, as the card's other rows: the card is their fill, so they need none of their own. */}
+diff --git a/apps/desktop/src/renderer/views/tray-summary.ts b/apps/desktop/src/renderer/views/tray-summary.ts
+--- a/apps/desktop/src/renderer/views/tray-summary.ts
++++ b/apps/desktop/src/renderer/views/tray-summary.ts
+@@ -197,6 +197,10 @@
+   useEffect(() => {
+     const timer = setTimeout(() => {
+       const local = app.local
++      const stores = app.computers.map((c) => app.store(c.id)).filter((s): s is NonNullable<typeof s> => !!s)
++      const anyOnline = stores.some((s) => s.connection.kind === 'online')
++      const anyConnecting = stores.some((s) => s.connection.kind === 'connecting')
++      const idleStatus = local || anyOnline ? 'Connected' : anyConnecting ? 'Connecting…' : 'No computers connected'
+       const roster = app.roster.filter((i) => !isGroup(i.bot))
+       const status = app.approvals.length
+         ? 'A device asks for access'
+@@ -204,7 +208,7 @@
+           ? 'A bot needs you'
+           : app.working > 0
+             ? `${app.working} bot${app.working === 1 ? '' : 's'} working`
+-            : 'Connected'
++            : idleStatus
+       const screen = local?.screen
+       const summary: TraySummary = {
+         status,
+diff --git a/apps/desktop/src/shared/direct.ts b/apps/desktop/src/shared/direct.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/desktop/src/shared/direct.ts
+@@ -0,0 +1,332 @@
++import type { CallError } from './ipc'
++
++// Direct E2E channel pairing and saved remote computer models, shared between main, preload and renderer.
++
++/** A remote computer paired directly with this desktop install (Caller::Device over direct /channel?v=1). */
++export interface DirectComputer {
++  id: string
++  name: string
++  /** Remote host's Ed25519 signing public key (b64url, 32 bytes). */
++  signKey: string
++  /** Remote host's X25519 box public key (b64url, 32 bytes), when provided. */
++  boxKey?: string | null
++  /** Direct HTTP(S) base URLs (e.g. `http://192.168.1.10:19222`, `http://100.64.0.2:19222`). */
++  urls: string[]
++  device?: string | null
++  color?: string | null
++  pairedAt: number
++}
++
++export interface DirectPairingInput {
++  /** A `codync://pair?v=3&...` (or `codync-dev://pair?v=3&...`) link, or raw `codync-host pair --json` output. */
++  link: string
++  /** Optional explicit host address (e.g. `100.64.0.10:19222` or `https://mini.ts.net`) tried first. */
++  addressOverride?: string
++}
++
++export interface DirectPairingPreview {
++  computerId: string
++  name: string
++  signKey: string
++  boxKey: string
++  code: string
++  urls: string[]
++}
++
++export type DirectPairingStatus =
++  | { kind: 'idle' }
++  | { kind: 'connecting'; name: string }
++  | { kind: 'waitingApproval'; name: string; checkCode: string }
++  | { kind: 'paired'; computer: DirectComputer }
++  | { kind: 'error'; message: string }
++
++export interface DirectState {
++  computers: DirectComputer[]
++  pairing: DirectPairingStatus
++}
++
++export interface DirectBridge {
++  state(): Promise<DirectState>
++  onChange(cb: (state: DirectState) => void): () => void
++  pair(input: DirectPairingInput): Promise<{ ok: true; computer: DirectComputer } | { ok: false; message: string }>
++  cancelPair(): void
++  remove(computerId: string): Promise<void>
++  updateUrls(computerId: string, urls: string[]): Promise<DirectComputer | null>
++  updateMeta(computerId: string, meta: { name?: string; device?: string | null; urls?: string[] }): Promise<void>
++  reconnect(computerId: string): void
++  call(computerId: string, method: string, body: unknown, timeoutMs: number): Promise<unknown>
++  stream(computerId: string, path: string, onData: (line: string) => void, onEnd: (error: CallError | null) => void): () => void
++}
++
++const B64URL = /^[A-Za-z0-9_-]+$/
++const NETWORK_INVITE_RE = /(?:^|[^\w-])codync-network:/i
++const EMBEDDED_PAIR_URL_RE = /(?:^|[^\w-])(codync(?:-dev)?:\/\/pair\?[^\s"'`<>)}\]]+)/i
++
++export const NETWORK_INVITE_ERROR =
++  "That's a computer-to-computer network invite (codync-network:), not a device pairing link. Run `codync-host pair --json` on the remote computer and paste its output here."
++
++/** Checks that `value` is a base64url string decoding to exactly `expectedBytes` bytes (browser & Node safe). */
++export function isBase64UrlOfLength(value: string, expectedBytes: number): boolean {
++  if (!value || !B64URL.test(value)) return false
++  // Base64url without padding: 32 bytes -> 43 chars, 16 bytes -> 22 chars.
++  const remainder = value.length % 4
++  if (remainder === 1) return false
++  const byteLength = Math.floor((value.length * 3) / 4)
++  return byteLength === expectedBytes
++}
++
++/**
++ * Normalizes a direct host address to a canonical `http://host[:port]` or `https://host[:port]` origin.
++ * Accepts `http(s)://...`, `ws(s)://...`, or a bare `host:port` / `host` (defaults to `http://`).
++ */
++export function normalizeDirectURL(raw: string): string | null {
++  const trimmed = raw.trim()
++  if (!trimmed) return null
++  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
++  let parsed: URL
++  try {
++    parsed = new URL(withScheme)
++  } catch {
++    return null
++  }
++  if (!parsed.hostname) return null
++  let protocol: 'http:' | 'https:'
++  if (parsed.protocol === 'http:' || parsed.protocol === 'ws:') protocol = 'http:'
++  else if (parsed.protocol === 'https:' || parsed.protocol === 'wss:') protocol = 'https:'
++  else return null
++  return `${protocol}//${parsed.host}`
++}
++
++/** Deduplicates and normalizes a list of direct URLs, preserving order. */
++export function normalizeDirectURLs(urls: readonly string[]): string[] {
++  const out: string[] = []
++  const seen = new Set<string>()
++  for (const raw of urls) {
++    const normalized = normalizeDirectURL(raw)
++    if (!normalized || seen.has(normalized)) continue
++    seen.add(normalized)
++    out.push(normalized)
++  }
++  return out
++}
++
++/** Converts a direct HTTP(S) base URL to the host's direct E2E channel WebSocket URL (`/channel?v=1`). */
++export function toChannelURL(baseURL: string): string | null {
++  const normalized = normalizeDirectURL(baseURL)
++  if (!normalized) return null
++  const url = new URL('/channel?v=1', `${normalized}/`)
++  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
++  return url.toString()
++}
++
++/** Formats a 6-digit verification code as `123 456` for easy visual comparison. */
++export function formatCheckCode(code: string): string {
++  const clean = code.trim()
++  return clean.length === 6 ? `${clean.slice(0, 3)} ${clean.slice(3)}` : clean
++}
++
++function unwrapOuter(text: string): string {
++  let s = text.trim()
++  const pairs: readonly [string, string][] = [
++    ['"', '"'],
++    ["'", "'"],
++    ['`', '`'],
++    ['<', '>'],
++    ['(', ')'],
++  ]
++  let changed = true
++  while (changed && s.length >= 2) {
++    changed = false
++    for (const [open, close] of pairs) {
++      if (s.startsWith(open) && s.endsWith(close)) {
++        s = s.slice(open.length, -close.length).trim()
++        changed = true
++        break
++      }
++    }
++  }
++  return s
++}
++
++/** Extracts `pairingUrl` (from `codync-host pair --json`) or `url` from a JSON object, even with surrounding terminal text. */
++function parseEmbeddedJsonPairing(text: string): { link: string; urls: string[] } | null {
++  const candidates: string[] = []
++  if (text.startsWith('{') && text.endsWith('}')) {
++    candidates.push(text)
++  }
++  let depth = 0
++  let start = -1
++  let inString = false
++  let escaped = false
++  for (let i = 0; i < text.length; i++) {
++    const ch = text[i]!
++    if (depth === 0) {
++      if (ch === '{') {
++        start = i
++        depth = 1
++        inString = false
++        escaped = false
++      }
++      continue
++    }
++    if (inString) {
++      if (escaped) escaped = false
++      else if (ch === '\\') escaped = true
++      else if (ch === '"') inString = false
++      continue
++    }
++    if (ch === '"') {
++      inString = true
++    } else if (ch === '{') {
++      depth++
++    } else if (ch === '}') {
++      depth--
++      if (depth === 0 && start >= 0) {
++        const slice = text.slice(start, i + 1)
++        if (slice !== text) candidates.push(slice)
++        start = -1
++      }
++    }
++  }
++  let fallback: { link: string; urls: string[] } | null = null
++  for (const candidate of candidates) {
++    let parsed: unknown
++    try {
++      parsed = JSON.parse(candidate)
++    } catch {
++      continue
++    }
++    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
++    const record = parsed as Record<string, unknown>
++    const rawLink =
++      typeof record.pairingUrl === 'string' && record.pairingUrl.trim()
++        ? record.pairingUrl.trim()
++        : typeof record.url === 'string' && record.url.trim()
++          ? record.url.trim()
++          : null
++    if (!rawLink) continue
++    const urls = Array.isArray(record.urls)
++      ? record.urls.filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
++      : []
++    const hit = { link: rawLink, urls }
++    if (/^codync(?:-dev)?:\/\//i.test(rawLink)) return hit
++    fallback ??= hit
++  }
++  return fallback
++}
++
++function extractPairingCandidate(trimmed: string): { link: string; extraUrls: string[] } | null {
++  const fromJson = parseEmbeddedJsonPairing(trimmed)
++  if (fromJson && /^codync(?:-dev)?:\/\//i.test(fromJson.link)) {
++    return { link: fromJson.link, extraUrls: fromJson.urls }
++  }
++
++  const unwrapped = unwrapOuter(trimmed)
++  if (/^codync(?:-dev)?:\/\//i.test(unwrapped) && !/[\r\n]/.test(unwrapped)) {
++    return { link: unwrapped, extraUrls: [] }
++  }
++
++  const embedded = EMBEDDED_PAIR_URL_RE.exec(trimmed)
++  if (embedded?.[1]) {
++    return { link: embedded[1].replace(/[,.;]+$/, ''), extraUrls: [] }
++  }
++
++  if (fromJson) return { link: fromJson.link, extraUrls: fromJson.urls }
++  return null
++}
++
++function parsePairingCandidate(
++  candidate: string,
++  extraUrls: readonly string[],
++  addressOverride?: string,
++): { ok: true; value: DirectPairingPreview } | { ok: false; message: string; reason?: 'networkInvite' } {
++  let url: URL
++  try {
++    url = new URL(candidate)
++  } catch {
++    return { ok: false, message: "That doesn't look like a Codync pairing link or pair --json output." }
++  }
++  const scheme = url.protocol.toLowerCase()
++  if (scheme === 'codync-network:') {
++    return { ok: false, message: NETWORK_INVITE_ERROR, reason: 'networkInvite' }
++  }
++  if (scheme !== 'codync:' && scheme !== 'codync-dev:') {
++    return { ok: false, message: 'Expected a codync://pair link.' }
++  }
++  const route = (url.hostname || url.pathname.replace(/^\/+/, '')).toLowerCase()
++  if (route !== 'pair') {
++    return { ok: false, message: 'Expected a codync://pair link.' }
++  }
++  const version = url.searchParams.get('v')
++  if (version !== '3') {
++    return { ok: false, message: 'This pairing link version is not supported. Update Codync on the remote computer.' }
++  }
++  const name = (url.searchParams.get('name') ?? '').trim()
++  const computerId = (url.searchParams.get('id') ?? '').trim()
++  const signKey = (url.searchParams.get('sk') ?? '').trim()
++  const boxKey = (url.searchParams.get('bk') ?? '').trim()
++  const code = (url.searchParams.get('code') ?? '').trim()
++  if (!name || !computerId || !signKey || !boxKey || !code) {
++    return { ok: false, message: 'The pairing link is incomplete.' }
++  }
++  if (!isBase64UrlOfLength(computerId, 16) || !isBase64UrlOfLength(signKey, 32) || !isBase64UrlOfLength(boxKey, 32) || !isBase64UrlOfLength(code, 16)) {
++    return { ok: false, message: 'The pairing link contains invalid keys or code.' }
++  }
++  const rawUrls = (url.searchParams.get('urls') ?? '')
++    .split(',')
++    .map((u) => u.trim())
++    .filter(Boolean)
++  const override = addressOverride?.trim()
++  const overrideList: string[] = []
++  if (override) {
++    const normalized = normalizeDirectURL(override)
++    if (!normalized) return { ok: false, message: 'The custom host address is not a valid host:port or URL.' }
++    overrideList.push(normalized)
++  }
++  const urls = normalizeDirectURLs([...overrideList, ...rawUrls, ...extraUrls])
++  if (urls.length === 0) {
++    return { ok: false, message: 'No direct network address found. Enter the remote host address (e.g. 192.168.1.10:19222).' }
++  }
++  return { ok: true, value: { computerId, name, signKey, boxKey, code, urls } }
++}
++
++/**
++ * Parses a v3 pairing link (`codync://pair?v=3&name=...&id=...&sk=...&bk=...&code=...&urls=...`)
++ * or raw `codync-host pair --json` output (tolerating surrounding quotes, newlines, or terminal text).
++ * Matches `apps/ios/Kit/Sources/CodyncKit/Client/Pairing.swift` (cryptographic id↔sk binding is
++ * additionally verified in the main process before dialing).
++ */
++export function parsePairingLink(
++  raw: string,
++  addressOverride?: string,
++): { ok: true; value: DirectPairingPreview } | { ok: false; message: string; reason?: 'networkInvite' } {
++  const trimmed = raw.trim()
++  if (!trimmed) {
++    return { ok: false, message: 'Paste a pairing link or codync-host pair --json output from the remote computer.' }
++  }
++
++  const extracted = extractPairingCandidate(trimmed)
++  const candidate = extracted ? extracted.link : unwrapOuter(trimmed)
++  const extraUrls = extracted?.extraUrls ?? []
++
++  if (/^codync-network:/i.test(candidate) || (!extracted && NETWORK_INVITE_RE.test(trimmed))) {
++    return { ok: false, message: NETWORK_INVITE_ERROR, reason: 'networkInvite' }
++  }
++
++  const primary = parsePairingCandidate(candidate, extraUrls, addressOverride)
++  if (primary.ok) return primary
++
++  // Retry once without trailing sentence punctuation (e.g. a bare link copied with a trailing period).
++  const stripped = candidate.replace(/[,.;]+$/, '')
++  if (stripped !== candidate) {
++    const retried = parsePairingCandidate(stripped, extraUrls, addressOverride)
++    if (retried.ok) return retried
++  }
++
++  return primary
++}
++
++/** Merges host-reported URLs into saved URLs while keeping user-pinned addresses first. */
++export function mergeDirectURLs(saved: readonly string[], reported: readonly string[]): string[] {
++  return normalizeDirectURLs([...saved, ...reported])
++}
+diff --git a/apps/desktop/src/shared/ipc.ts b/apps/desktop/src/shared/ipc.ts
+--- a/apps/desktop/src/shared/ipc.ts
++++ b/apps/desktop/src/shared/ipc.ts
+@@ -1,4 +1,5 @@
+ import type { SignInFailure, SignInProvider } from './analytics'
++import type { DirectBridge } from './direct'
+ import type { SharedFile } from './models'
+ import type { SSHBridge } from './ssh'
+ import type { ScreenAgentState } from './computer-access'
+@@ -12,6 +13,7 @@
+ // and the renderer (stores and UI). Exposed as `window.codync` by the preload script.
+
+ export type HostState =
++  | { kind: 'disabled' }
+   | { kind: 'missingBinary' }
+   | { kind: 'notInstalled' }
+   | { kind: 'starting' }
+@@ -202,6 +204,8 @@
+   appScheme: string
+   hostPort: number
+   appVersion: string
++  /** Pure remote client mode: no local host, no telemetry, no auto-updates, no cloud sign-in. */
++  clientOnly: boolean
+   /** The computer's name ("Kevin's MacBook Pro"). */
+   computerName: string
+   /** This launch was started by the login item (Open at login). */
+@@ -226,6 +230,8 @@
+     /** Each presence the relay tells an open channel, as it comes. */
+     onPresence(cb: (p: { computerId: string; presence: RelayPresence }) => void): () => void
+   }
++  /** Paired remote hosts over direct E2E WebSocket `/channel?v=1` (no SSH, no cloud account). */
++  direct: DirectBridge
+   account: {
+     state(): Promise<AccountState>
+     onChange(cb: (s: AccountState) => void): () => void
+diff --git a/apps/desktop/src/shared/ssh-startup.ts b/apps/desktop/src/shared/ssh-startup.ts
+--- a/apps/desktop/src/shared/ssh-startup.ts
++++ b/apps/desktop/src/shared/ssh-startup.ts
+@@ -7,8 +7,8 @@
+ }
+
+ /** Saved remote computers keep their status and recovery controls reachable. */
+-export function showsChat(host: HostState['kind'], computers: number, ssh: SSHState): boolean {
+-  return host === 'running' || computers > 0 || ssh.profiles.length > 0
++export function showsChat(host: HostState['kind'], computers: number, ssh: SSHState, directCount = 0): boolean {
++  return host === 'running' || computers > 0 || ssh.profiles.length > 0 || directCount > 0
+ }
+
+ /** Statuses here belong to profiles that have not attached a computer yet. */

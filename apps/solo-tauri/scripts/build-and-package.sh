@@ -83,7 +83,7 @@ echo "==> Building Release ${APP_NAME}.app (arm64)..."
 # Ensure Tauri doesn't invoke its own partial signing/notarization pass; this script handles signing,
 # notarization, and stapling for both the .app and the wrapping .dmg.
 env -u APPLE_SIGNING_IDENTITY -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD \
-  npx tauri build --bundles app --target aarch64-apple-darwin
+  npm run tauri -- build --bundles app --target aarch64-apple-darwin -- --locked
 
 BUILT_APP="$SOLO_ROOT/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/${APP_NAME}.app"
 if [[ ! -d "$BUILT_APP" ]]; then
