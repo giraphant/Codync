@@ -10,10 +10,10 @@ use super::buffer::{centered, frame_box, put, u};
 use super::overlay::field_line;
 use super::style::theme;
 
-/// The key of the page of every bot's work: listed only while some bot has a live or waiting task.
+/// The key of the page of every bot's work: listed only while some bot has a live or waiting task or an open plan.
 const WORK_KEY: &str = "E";
 
-const HELP: [(&str, &str, &str); 90] = [
+const HELP: [(&str, &str, &str); 94] = [
     ("MOVE", "j k  ↑ ↓", "next / previous bot"),
     ("MOVE", "[ ]", "previous / next bot"),
     ("MOVE", "1…9", "jump to bot 1–9"),
@@ -53,6 +53,7 @@ const HELP: [(&str, &str, &str); 90] = [
     ("CHAT", "e K", "picking a handoff: edit / keep the chat"),
     ("CHAT", "A", "picking a failure: add a fallback agent"),
     ("CHAT", "↵", "picking a bot message: open its conversation"),
+    ("CHAT", "↵", "picking a plan's notice: open the plan thread"),
     ("CHAT", "/  ^f", "find in the chat: ↵ ↓ next · ↑ previous · esc closes"),
     ("CHAT", "esc", "cancel the reply"),
     ("TYPE", "↵", "send"),
@@ -63,7 +64,7 @@ const HELP: [(&str, &str, &str); 90] = [
     ("TYPE", "alt b / f", "word left / right"),
     ("TYPE", "^w ^u", "delete word / line"),
     ("TYPE", "@name", "group: ask just that bot"),
-    ("TYPE", "/", "commands: /fast, /servers, skills"),
+    ("TYPE", "/", "commands: /servers, /side, /plan, skills"),
     ("BOTS", "n", "new bot"),
     ("BOTS", "m", "new group chat"),
     ("BOTS", "e", "settings, or edit a group"),
@@ -76,6 +77,7 @@ const HELP: [(&str, &str, &str); 90] = [
     ("BOTS", "W", "rename / remove section"),
     ("BOTS", WORK_KEY, "work: every bot's tasks"),
     ("BOTS", "z", "fold / unfold section"),
+    ("BOTS", "H", "unhide, in the Hidden section"),
     ("BOTS", "M", "memory"),
     ("BOTS", "^k session", "new session: fresh agent context; the chat stays"),
     ("BOTS", "R", "details: threads, event box, routines, recent"),
@@ -85,6 +87,8 @@ const HELP: [(&str, &str, &str); 90] = [
     ("BOTS", "i S D", "a task's thread: write to it / send now / take back"),
     ("BOTS", "tab ↵", "a task's thread: pick what it put in the chat / show it there"),
     ("BOTS", "b F", "on a fallback: switch back; a pinned thread: follow the bot"),
+    ("BOTS", "P ← →", "a plan thread: its plan / older and newer versions"),
+    ("BOTS", "l ↵", "a thread's links (plan, working threads): pick one / open it"),
     ("BOTS", "O", "computer: where it runs, use the computer"),
     ("BOTS", "L", "library: artifacts and files; open, save, rename"),
     ("BOTS", "⇧← ⇧→", "between details, computer, library, memory and settings"),
@@ -106,7 +110,7 @@ const HELP: [(&str, &str, &str); 90] = [
     ("MOUSE", "wheel", "scroll under pointer"),
 ];
 
-/// The keys; `work`: some bot has a live or waiting task, so `E` has a page to open.
+/// The keys; `work`: some bot has a live or waiting task or an open plan, so `E` has a page to open.
 pub(super) fn help(buf: &mut Buffer, area: Rect, filter: &Editor, work: bool) {
     let t = theme();
     // Two columns fit everything from 42 rows up; shorter windows get a third.

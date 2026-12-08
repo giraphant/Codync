@@ -50,7 +50,7 @@ mod quality;
 mod signaling;
 mod viewer;
 
-pub use computer::{computer, computer_tools};
+pub use computer::{computer, computer_tools, read_only as computer_tool_reads};
 pub use helper::serve_helpers;
 #[cfg(target_os = "linux")]
 pub use helper::supervise_linux_helper;
@@ -117,6 +117,18 @@ pub struct EndedViewer {
     pub seconds: i64,
     /// The path and picture the helper's reports measured.
     pub summary: quality::Summary,
+}
+
+impl EndedViewer {
+    /// What `remote_screen_finished` and the `screen session ended` log line carry: the outcome, whether through
+    /// TURN, how long it lasted from `screenPrepare`, and what the helper measured ([`quality::Summary::fields`]).
+    pub fn fields(&self) -> serde_json::Map<String, Value> {
+        let mut p = self.summary.fields();
+        p.insert("outcome".into(), self.outcome.into());
+        p.insert("relay".into(), self.relay.into());
+        p.insert("seconds".into(), self.seconds.into());
+        p
+    }
 }
 
 impl Viewer {

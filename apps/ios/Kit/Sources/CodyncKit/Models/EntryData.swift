@@ -21,7 +21,9 @@ public struct EntryData: Codable, Hashable, Sendable {
     public var modelFallback: ModelFallback?
     /// notice (error): the bot has no fallbacks and its agent ran out of usage or was rate limited: offer to add one.
     public var addFallback: Bool?
-    /// notice: a bot chain stopped at its handoff limit; Continue (`continueChain`) lets it go on, once.
+    /// notice: the user started a new session here (the bot's menu or `/new`): a divider, nothing above it reaches the agent.
+    public var newSession: Bool?
+    /// notice: a bot chain paused near its usage limit; Continue (`continueChain`) lets it go on, once.
     public var continueChain: Bool?
     /// notice (info): offers the bot's chat this project's agent settings (`setProjectSettings`).
     public var projectSettings: String?
@@ -36,6 +38,11 @@ public struct EntryData: Codable, Hashable, Sendable {
     public var clientNonce: String?
     public var title: String?
     public var toolKind: String?
+    /// tool and permission: the call in words, for one of an MCP server's tools (host 2.58.3+); nil for a command or a
+    /// file, which keep `title` (docs/features/chat-messages.md, "Tool calls").
+    public var tool: ToolLabel?
+    /// tool and permission: the call's arguments, secrets hidden and long values cut by the host.
+    public var input: JSONValue?
     /// tool: whether it's the bot's own bookkeeping (composing its message, keeping its memory), left out of the
     /// working steps; `nil` from a host older than 2.25.0.
     public var bookkeeping: Bool?
@@ -102,6 +109,17 @@ public struct EntryData: Codable, Hashable, Sendable {
     public var task: TaskRef?
     /// user: the outside app that wrote it over MCP (host `work::external`).
     public var mcp: MCPSender?
+    /// notice in a bot's chat (`Planning · …`, `Working from plan · …`): the plan thread a tap opens, by its task id.
+    public var planThread: ThreadRef?
+    /// user: the first message of a plan thread opened from the chat, with the chat's last messages it opened with
+    /// (plain text), folded above the topic as "From the chat".
+    public var planContext: String?
+    /// notice in a plan thread (`Plan saved · v3 · …`): the version a tap opens.
+    public var planDoc: PlanVersion?
+    /// notice in a plan thread (`Working · … started`): the working threads it started (task ids).
+    public var planWork: [String]?
+    /// agent in a group: the member's line about a task it started there (`GroupTask.swift`); `text` is its English.
+    public var groupTask: GroupTask?
 
     /// Whether the user wrote it themselves, not the host (`from == "host"`) or an outside app: only in the user's own
     /// words does a skill later in the text count (host `market::Words`).
@@ -159,6 +177,45 @@ public struct ReplyQuote: Codable, Hashable, Sendable {
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         artifact = try c.decodeIfPresent(String.self, forKey: .artifact)
         part = try c.decodeIfPresent(Bool.self, forKey: .part)
+    }
+}
+
+/// A tool call in words (`tool` on a tool or permission entry): the host reads every way an agent names an MCP tool.
+/// It decodes whatever a newer host sends: a missing field is empty, and `icon` stays a string.
+public struct ToolLabel: Codable, Hashable, Sendable {
+    /// The server as Codync names it (`chat`), or the outside one's.
+    public var server: String
+    public var name: String
+    /// An English sentence the apps translate through their `{token}` phrases ("Add task: Fix login").
+    public var title: String
+    /// What its symbol stands for (`task`, `workflow`, `mcp`, …).
+    public var icon: String
+    /// An outside service's domain, for its logo.
+    public var site: String?
+
+    public init(server: String, name: String, title: String, icon: String, site: String? = nil) {
+        self.server = server
+        self.name = name
+        self.title = title
+        self.icon = icon
+        self.site = site
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        server = (try? c.decodeIfPresent(String.self, forKey: .server)) ?? ""
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? ""
+        icon = (try? c.decodeIfPresent(String.self, forKey: .icon)) ?? "mcp"
+        site = try? c.decodeIfPresent(String.self, forKey: .site)
+    }
+}
+
+public extension EntryData {
+    /// The call's arguments as name and value rows, by name; nil when it kept none.
+    var toolParams: [(name: String, value: String)]? {
+        guard case let .object(map)? = input, !map.isEmpty else { return nil }
+        return map.keys.sorted().map { ($0, map[$0]?.text ?? "") }
     }
 }
 
