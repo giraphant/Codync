@@ -62,7 +62,7 @@ const DEFAULT_BOOT: TauriBootConfig = {
   appName: 'Codync Solo',
   appScheme: 'codync',
   hostPort: 0,
-  appVersion: '2.57.2',
+  appVersion: '2.58.3',
   clientOnly: true,
   computerName: 'Mac',
   openedAtLogin: false,
@@ -366,6 +366,7 @@ export function createTauriBridge(runtime: TauriRuntime, bootOverride?: Partial<
       openBot: noop,
       newBot: noop,
       openApp: noop,
+      track: noop,
     },
 
     cloud: {

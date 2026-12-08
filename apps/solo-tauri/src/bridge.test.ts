@@ -109,6 +109,10 @@ describe('createTauriBridge', () => {
       return { ok: false, error: { status: 401, message: 'Revoked' } }
     })
 
+    const defaultBridge = createTauriBridge(mock.runtime)
+    assert.equal(defaultBridge.appVersion, '2.58.3')
+    assert.doesNotThrow(() => defaultBridge.island.track({ event: 'island_composition_reset' }))
+
     const bridge = createTauriBridge(mock.runtime)
     const hello = await bridge.direct.call('cid-1', 'hello', {}, 5000)
     assert.deepEqual(hello, { name: 'Mac Mini' })

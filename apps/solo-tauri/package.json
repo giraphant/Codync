@@ -1,6 +1,6 @@
 {
   "name": "codync-solo-tauri",
-  "version": "2.57.2",
+  "version": "2.58.3",
   "private": true,
   "type": "module",
   "description": "Codync Solo (Tauri v2 + WKWebView): pure remote E2E Direct Channel desktop client wrapping the official Codync React renderer.",
@@ -14,6 +14,7 @@
     "test": "node --test --experimental-strip-types src/*.test.ts"
   },
   "dependencies": {
+    "@base-ui/react": "^1.9.0",
     "@tauri-apps/api": "^2.5.0",
     "@tauri-apps/plugin-dialog": "^2.2.1",
     "@tauri-apps/plugin-notification": "^2.2.2",

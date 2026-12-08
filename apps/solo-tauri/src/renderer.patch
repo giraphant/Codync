@@ -928,7 +928,7 @@ new file mode 100644
 +                  <input
 +                    className="settings-field"
 +                    aria-label={tr('Pairing link or JSON')}
-+                    placeholder={tr('codync://pair?v=3&... or pair --json')}
++                    placeholder={tr('codync://pair?v=4&... or pair --json')}
 +                    value={link}
 +                    disabled={busy}
 +                    spellCheck={false}
@@ -1182,14 +1182,13 @@ diff --git a/apps/desktop/src/renderer/views/settings/SettingsView.tsx b/apps/de
        <CardSection title="Appearance">
          <ValueRow label="Theme">
            <ChoicePicker selection={appearance} options={[...APPEARANCES]} onChange={(value) => void window.codync.app.setAppearance(value).then(setAppearance)} />
-@@ -251,7 +265,7 @@
+@@ -250,6 +264,6 @@
            Open at login
          </Switch>
        </CardSection>
 -      <PrivacySettings />
 +      {clientOnly ? null : <PrivacySettings />}
        <BotTransferSection />
-       <HiddenBotsSection />
        {/* One row a link, as the card's other rows: the card is their fill, so they need none of their own. */}
 diff --git a/apps/desktop/src/renderer/views/tray-summary.ts b/apps/desktop/src/renderer/views/tray-summary.ts
 --- a/apps/desktop/src/renderer/views/tray-summary.ts
@@ -1239,7 +1238,7 @@ new file mode 100644
 +}
 +
 +export interface DirectPairingInput {
-+  /** A `codync://pair?v=3&...` (or `codync-dev://pair?v=3&...`) link, or raw `codync-host pair --json` output. */
++  /** A `codync://pair?v=4&...` (or `v=3` / `codync-dev://pair?...`) link, or raw `codync-host pair --json` output. */
 +  link: string
 +  /** Optional explicit host address (e.g. `100.64.0.10:19222` or `https://mini.ts.net`) tried first. */
 +  addressOverride?: string
@@ -1249,7 +1248,7 @@ new file mode 100644
 +  computerId: string
 +  name: string
 +  signKey: string
-+  boxKey: string
++  boxKey: string | null
 +  code: string
 +  urls: string[]
 +}
@@ -1479,18 +1478,18 @@ new file mode 100644
 +    return { ok: false, message: 'Expected a codync://pair link.' }
 +  }
 +  const version = url.searchParams.get('v')
-+  if (version !== '3') {
++  if (version !== '4' && version !== '3') {
 +    return { ok: false, message: 'This pairing link version is not supported. Update Codync on the remote computer.' }
 +  }
 +  const name = (url.searchParams.get('name') ?? '').trim()
 +  const computerId = (url.searchParams.get('id') ?? '').trim()
 +  const signKey = (url.searchParams.get('sk') ?? '').trim()
-+  const boxKey = (url.searchParams.get('bk') ?? '').trim()
++  const boxKey = (url.searchParams.get('bk') ?? '').trim() || null
 +  const code = (url.searchParams.get('code') ?? '').trim()
-+  if (!name || !computerId || !signKey || !boxKey || !code) {
++  if (!name || !computerId || !signKey || !code) {
 +    return { ok: false, message: 'The pairing link is incomplete.' }
 +  }
-+  if (!isBase64UrlOfLength(computerId, 16) || !isBase64UrlOfLength(signKey, 32) || !isBase64UrlOfLength(boxKey, 32) || !isBase64UrlOfLength(code, 16)) {
++  if (!isBase64UrlOfLength(computerId, 16) || !isBase64UrlOfLength(signKey, 32) || (boxKey !== null && !isBase64UrlOfLength(boxKey, 32)) || !isBase64UrlOfLength(code, 16)) {
 +    return { ok: false, message: 'The pairing link contains invalid keys or code.' }
 +  }
 +  const rawUrls = (url.searchParams.get('urls') ?? '')
@@ -1512,7 +1511,7 @@ new file mode 100644
 +}
 +
 +/**
-+ * Parses a v3 pairing link (`codync://pair?v=3&name=...&id=...&sk=...&bk=...&code=...&urls=...`)
++ * Parses a v4 (or legacy v3) pairing link (`codync://pair?v=4&name=...&id=...&sk=...&code=...&urls=...`)
 + * or raw `codync-host pair --json` output (tolerating surrounding quotes, newlines, or terminal text).
 + * Matches `apps/ios/Kit/Sources/CodyncKit/Client/Pairing.swift` (cryptographic id↔sk binding is
 + * additionally verified in the main process before dialing).
@@ -1555,21 +1554,20 @@ diff --git a/apps/desktop/src/shared/ipc.ts b/apps/desktop/src/shared/ipc.ts
 --- a/apps/desktop/src/shared/ipc.ts
 +++ b/apps/desktop/src/shared/ipc.ts
 @@ -1,4 +1,5 @@
- import type { SignInFailure, SignInProvider } from './analytics'
+ import type { AnalyticsEvent, SignInFailure, SignInProvider } from './analytics'
 +import type { DirectBridge } from './direct'
  import type { SharedFile } from './models'
  import type { SSHBridge } from './ssh'
  import type { ScreenAgentState } from './computer-access'
 @@ -12,6 +13,7 @@
  // and the renderer (stores and UI). Exposed as `window.codync` by the preload script.
-
+ 
  export type HostState =
 +  | { kind: 'disabled' }
    | { kind: 'missingBinary' }
    | { kind: 'notInstalled' }
    | { kind: 'starting' }
-@@ -202,6 +204,8 @@
-   appScheme: string
+@@ -214,5 +216,7 @@
    hostPort: number
    appVersion: string
 +  /** Pure remote client mode: no local host, no telemetry, no auto-updates, no cloud sign-in. */
@@ -1577,7 +1575,7 @@ diff --git a/apps/desktop/src/shared/ipc.ts b/apps/desktop/src/shared/ipc.ts
    /** The computer's name ("Kevin's MacBook Pro"). */
    computerName: string
    /** This launch was started by the login item (Open at login). */
-@@ -226,6 +230,8 @@
+@@ -237,6 +241,8 @@
      /** Each presence the relay tells an open channel, as it comes. */
      onPresence(cb: (p: { computerId: string; presence: RelayPresence }) => void): () => void
    }

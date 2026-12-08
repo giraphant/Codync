@@ -161,6 +161,7 @@ impl DirectManager {
         let key = self.storage.load_or_create_device_key().map_err(|e| ChannelError {
             status: 500,
             message: e.to_string(),
+            version_refusal: None,
         })?;
         guard.device_key = Some(key.clone());
         Ok(key)
@@ -177,6 +178,7 @@ impl DirectManager {
             .ok_or_else(|| ChannelError {
                 status: 404,
                 message: "This direct computer is no longer paired.".to_string(),
+                version_refusal: None,
             })?;
 
         if let Some(existing) = guard.channels.get(computer_id) {
@@ -379,7 +381,7 @@ impl DirectManager {
                                 paired.name
                             },
                             sign_key: preview.sign_key.clone(),
-                            box_key: Some(preview.box_key.clone()),
+                            box_key: preview.box_key.clone(),
                             urls: normalize_direct_urls(ordered_urls),
                             device: existing.as_ref().and_then(|e| e.device.clone()),
                             color: existing.as_ref().and_then(|e| e.color.clone()),

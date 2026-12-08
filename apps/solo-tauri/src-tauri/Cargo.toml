@@ -1,6 +1,6 @@
 [package]
 name = "codync-solo-tauri"
-version = "2.57.2"
+version = "2.58.3"
 edition = "2024"
 description = "Codync Solo (Tauri v2 + WKWebView): pure remote E2E Direct Channel client"
 license = "Apache-2.0"
@@ -22,7 +22,7 @@ futures-util = "0.3"
 getrandom = "0.4"
 hkdf = "0.13.0"
 http = "1"
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "prefer-post-quantum"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11.0"
@@ -34,7 +34,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 url = "2.5"
 uuid = { version = "1", features = ["v4"] }
-x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+x-wing = "0.1.1"
 zeroize = "1"
 
 [lints.rust]

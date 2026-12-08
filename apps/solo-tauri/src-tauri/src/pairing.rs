@@ -38,7 +38,7 @@ pub struct DirectPairingPreview {
     pub computer_id: String,
     pub name: String,
     pub sign_key: String,
-    pub box_key: String,
+    pub box_key: Option<String>,
     pub code: String,
     pub urls: Vec<String>,
 }
@@ -348,7 +348,8 @@ fn parse_candidate(
             .map(|(_, v)| v.into_owned())
     };
 
-    if param("v").as_deref() != Some("3") {
+    let version = param("v");
+    if version.as_deref() != Some("4") && version.as_deref() != Some("3") {
         return Err(
             "This pairing link version is not supported. Update Codync on the remote computer."
                 .to_string(),
@@ -358,13 +359,13 @@ fn parse_candidate(
     let name = param("name").unwrap_or_default().trim().to_string();
     let computer_id_str = param("id").unwrap_or_default().trim().to_string();
     let sign_key = param("sk").unwrap_or_default().trim().to_string();
-    let box_key = param("bk").unwrap_or_default().trim().to_string();
+    let raw_box_key = param("bk").unwrap_or_default().trim().to_string();
+    let box_key = (!raw_box_key.is_empty()).then_some(raw_box_key);
     let code = param("code").unwrap_or_default().trim().to_string();
 
     if name.is_empty()
         || computer_id_str.is_empty()
         || sign_key.is_empty()
-        || box_key.is_empty()
         || code.is_empty()
     {
         return Err("The pairing link is incomplete.".to_string());
@@ -372,7 +373,9 @@ fn parse_candidate(
 
     if !is_b64url_of_len(&computer_id_str, 16)
         || !is_b64url_of_len(&sign_key, 32)
-        || !is_b64url_of_len(&box_key, 32)
+        || box_key
+            .as_deref()
+            .is_some_and(|bk| !is_b64url_of_len(bk, 32))
         || !is_b64url_of_len(&code, 16)
     {
         return Err("The pairing link contains invalid keys or code.".to_string());
@@ -425,7 +428,7 @@ fn parse_candidate(
     })
 }
 
-/// Parses a v3 pairing link (`codync://pair?v=3&...`) or raw `codync-host pair --json` output.
+/// Parses a v4 (or legacy v3) pairing link (`codync://pair?v=4&...`) or raw `codync-host pair --json` output.
 pub fn parse_pairing_link(
     raw: &str,
     address_override: Option<&str>,
@@ -472,7 +475,23 @@ mod tests {
     use super::*;
     use crate::crypto::{b64url, DeviceKey};
 
-    fn sample_link(with_cloud: bool) -> (String, String, String) {
+    fn sample_v4_link(with_cloud: bool) -> (String, String, String) {
+        let key = DeviceKey::from_seed([0x01; 32]);
+        let sk = b64url(key.public_bytes());
+        let cid = computer_id(key.public_bytes());
+        let code = b64url(&[0x03; 16]);
+        let cloud_part = if with_cloud {
+            "&cloud=https%3A%2F%2Fapi.codync.dev"
+        } else {
+            ""
+        };
+        let url = format!(
+            "codync://pair?v=4&name=Studio%20Mac&id={cid}&sk={sk}&code={code}&urls=http%3A%2F%2F192.168.1.50%3A19222,http%3A%2F%2F100.64.0.9%3A19222{cloud_part}"
+        );
+        (url, cid, sk)
+    }
+
+    fn sample_v3_link(with_cloud: bool) -> (String, String, String, String) {
         let key = DeviceKey::from_seed([0x01; 32]);
         let sk = b64url(key.public_bytes());
         let cid = computer_id(key.public_bytes());
@@ -486,15 +505,16 @@ mod tests {
         let url = format!(
             "codync://pair?v=3&name=Studio%20Mac&id={cid}&sk={sk}&bk={bk}&code={code}&urls=http%3A%2F%2F192.168.1.50%3A19222,http%3A%2F%2F100.64.0.9%3A19222{cloud_part}"
         );
-        (url, cid, sk)
+        (url, cid, sk, bk)
     }
 
     #[test]
-    fn parses_v3_link_and_strips_cloud_field() {
-        let (link, cid, sk) = sample_link(true);
-        let preview = parse_pairing_link(&link, None).expect("valid v3 link");
+    fn parses_v4_link_without_box_key_and_strips_cloud_field() {
+        let (link, cid, sk) = sample_v4_link(true);
+        let preview = parse_pairing_link(&link, None).expect("valid v4 link");
         assert_eq!(preview.computer_id, cid);
         assert_eq!(preview.sign_key, sk);
+        assert_eq!(preview.box_key, None);
         assert_eq!(preview.name, "Studio Mac");
         assert_eq!(
             preview.urls,
@@ -505,14 +525,47 @@ mod tests {
     }
 
     #[test]
+    fn parses_v3_link_with_box_key_and_strips_cloud_field() {
+        let (link, cid, sk, bk) = sample_v3_link(true);
+        let preview = parse_pairing_link(&link, None).expect("valid v3 link");
+        assert_eq!(preview.computer_id, cid);
+        assert_eq!(preview.sign_key, sk);
+        assert_eq!(preview.box_key.as_deref(), Some(bk.as_str()));
+        assert_eq!(preview.name, "Studio Mac");
+        assert_eq!(
+            preview.urls,
+            vec!["http://192.168.1.50:19222", "http://100.64.0.9:19222"]
+        );
+        assert!(!preview.urls.iter().any(|u| u.contains("codync.dev")));
+    }
+
+    #[test]
+    fn rejects_unsupported_pairing_link_versions_and_bad_bk() {
+        let (v4, _, _) = sample_v4_link(false);
+        let v2 = v4.replace("v=4", "v=2");
+        assert!(parse_pairing_link(&v2, None)
+            .unwrap_err()
+            .contains("version is not supported"));
+        let v5 = v4.replace("v=4", "v=5");
+        assert!(parse_pairing_link(&v5, None)
+            .unwrap_err()
+            .contains("version is not supported"));
+        let bad_bk = format!("{v4}&bk=short");
+        assert!(parse_pairing_link(&bad_bk, None)
+            .unwrap_err()
+            .contains("invalid keys or code"));
+    }
+
+    #[test]
     fn parses_raw_pair_json_with_surrounding_terminal_noise_and_override() {
-        let (link, cid, _) = sample_link(true);
+        let (link, cid, _) = sample_v4_link(true);
         let terminal = format!(
             "$ codync-host pair --json\n{{\"pairingUrl\":\"{link}\",\"urls\":[\"http://100.100.1.2:19222\"]}}\nDone!"
         );
         let preview =
             parse_pairing_link(&terminal, Some("192.168.1.99:19222")).expect("valid json pairing");
         assert_eq!(preview.computer_id, cid);
+        assert_eq!(preview.box_key, None);
         assert_eq!(
             preview.urls,
             vec![
@@ -532,7 +585,7 @@ mod tests {
 
     #[test]
     fn rejects_mismatched_computer_id_and_sign_key() {
-        let (link, _, _) = sample_link(false);
+        let (link, _, _) = sample_v4_link(false);
         let bad_cid = b64url(&[0xff; 16]);
         let tampered = link.replace(
             &computer_id(DeviceKey::from_seed([0x01; 32]).public_bytes()),

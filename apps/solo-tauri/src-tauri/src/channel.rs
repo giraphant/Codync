@@ -20,7 +20,7 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
-pub const MIN_HOST_VERSION: &str = "2.26.0";
+pub const MIN_HOST_VERSION: &str = "2.58.1";
 const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(115);
@@ -32,15 +32,47 @@ pub fn app_header_value(app_version: &str) -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionRefusal {
+    pub version: Option<String>,
+    pub min_app: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ChannelError {
     pub status: u16,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_refusal: Option<VersionRefusal>,
+}
+
+fn parse_version_refusal(wire: &Value) -> VersionRefusal {
+    let text = |key: &str| {
+        wire.get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+    VersionRefusal {
+        version: text("version"),
+        min_app: text("minApp"),
+    }
+}
+
+fn version_refused(refusal: VersionRefusal) -> ChannelError {
+    ChannelError {
+        status: 426,
+        message: "Update Codync to keep using this computer.".to_string(),
+        version_refusal: Some(refusal),
+    }
 }
 
 pub fn direct_unreachable() -> ChannelError {
     ChannelError {
         status: 0,
         message: "Can't reach this computer on your local network or Tailscale. Check that it is on and its address hasn't changed.".to_string(),
+        version_refusal: None,
     }
 }
 
@@ -68,7 +100,11 @@ fn close_code_num(frame: Option<&CloseFrame>) -> u16 {
     frame.map(|f| u16::from(f.code)).unwrap_or(1006)
 }
 
-fn reject_pair_message(code: &str, message: Option<&str>) -> String {
+fn reject_pair_message(code: &str, wire: &Value) -> String {
+    let message = wire.get("message").and_then(|v| v.as_str());
+    if code == "unsupportedVersion" && parse_version_refusal(wire).version.is_none() {
+        return "Update Codync on the remote computer (requires 2.58.1 or newer).".to_string();
+    }
     if let Some(m) = message.filter(|s| !s.is_empty()) {
         return m.to_string();
     }
@@ -123,7 +159,7 @@ async fn handshake_one(
                             "The remote computer rejected pairing.".to_string(),
                         ),
                         4400 => RacerFailure::PairFatal(
-                            "Update Codync to pair with this computer.".to_string(),
+                            "Update Codync on the remote computer or this app to pair.".to_string(),
                         ),
                         _ => RacerFailure::Transient(None),
                     });
@@ -132,11 +168,12 @@ async fn handshake_one(
                     4001 | 4003 => RacerFailure::Refusal(ChannelError {
                         status: 401,
                         message: "This device isn't allowed on that computer anymore.".to_string(),
+                        version_refusal: None,
                     }),
-                    4400 => RacerFailure::Refusal(ChannelError {
-                        status: 426,
-                        message: "Update Codync to keep using this computer.".to_string(),
-                    }),
+                    4400 => RacerFailure::Refusal(version_refused(VersionRefusal {
+                        version: None,
+                        min_app: None,
+                    })),
                     _ => RacerFailure::Transient(None),
                 });
             }
@@ -150,7 +187,7 @@ async fn handshake_one(
                         let msg_str = wire.get("message").and_then(|v| v.as_str());
                         let _ = ws.close(None).await;
                         if pair {
-                            return Err(RacerFailure::PairFatal(reject_pair_message(code, msg_str)));
+                            return Err(RacerFailure::PairFatal(reject_pair_message(code, &wire)));
                         }
                         if code == "unauthorized" || code == "revoked" {
                             return Err(RacerFailure::Refusal(ChannelError {
@@ -158,20 +195,20 @@ async fn handshake_one(
                                 message: msg_str
                                     .unwrap_or("This device isn't allowed on that computer anymore.")
                                     .to_string(),
+                                version_refusal: None,
                             }));
                         }
                         if code == "unsupportedVersion" {
-                            return Err(RacerFailure::Refusal(ChannelError {
-                                status: 426,
-                                message: "Update Codync to keep using this computer.".to_string(),
-                            }));
+                            return Err(RacerFailure::Refusal(version_refused(
+                                parse_version_refusal(&wire),
+                            )));
                         }
                         return Err(RacerFailure::Transient(msg_str.map(ToString::to_string)));
                     }
                     Some("welcome") => {
-                        let ek = wire.get("ek").and_then(|v| v.as_str()).unwrap_or("");
+                        let ct = wire.get("ct").and_then(|v| v.as_str()).unwrap_or("");
                         let sig = wire.get("sig").and_then(|v| v.as_str()).unwrap_or("");
-                        match hello.finish(ek, sig) {
+                        match hello.finish(ct, sig) {
                             Ok(keys) => return Ok((base_url, ws, FrameCodec::new(keys))),
                             Err(_) => {
                                 let _ = ws.close(None).await;
@@ -185,6 +222,7 @@ async fn handshake_one(
                                     status: 401,
                                     message: "This computer's identity changed. Remove it and pair again."
                                         .to_string(),
+                                    version_refusal: None,
                                 }));
                             }
                         }
@@ -401,7 +439,7 @@ where
                         return Err(match code {
                             4410 => "This pairing code expired. Show a new one on the computer.".to_string(),
                             4001 | 4003 => "Pairing was declined or rejected by the remote computer.".to_string(),
-                            4400 => "Update Codync to pair with this computer.".to_string(),
+                            4400 => "Update Codync on the remote computer or this app to pair.".to_string(),
                             _ => "Connection closed before pairing completed.".to_string(),
                         });
                     }
@@ -412,9 +450,8 @@ where
                         match wire.get("t").and_then(|v| v.as_str()) {
                             Some("reject") => {
                                 let code = wire.get("code").and_then(|v| v.as_str()).unwrap_or("");
-                                let msg_str = wire.get("message").and_then(|v| v.as_str());
                                 let _ = ws.close(None).await;
-                                return Err(reject_pair_message(code, msg_str));
+                                return Err(reject_pair_message(code, &wire));
                             }
                             Some("f") => {
                                 let Some(c) = wire.get("c").and_then(|v| v.as_u64()) else {
@@ -573,6 +610,7 @@ impl DirectChannelHandle {
         let host_sign_pub = unb64url_n::<32>(&config.sign_key).map_err(|_| ChannelError {
             status: 400,
             message: "Invalid remote computer signing key.".to_string(),
+            version_refusal: None,
         })?;
         let (tx, rx) = mpsc::unbounded_channel();
         let sign_key = config.sign_key.clone();
@@ -841,6 +879,7 @@ impl ActorState {
                 ChannelError {
                     status: 401,
                     message: "This device isn't allowed on that computer anymore.".to_string(),
+                    version_refusal: None,
                 },
                 true,
             )
@@ -849,10 +888,10 @@ impl ActorState {
         }
         if close_code == 4400 {
             self.refuse(
-                ChannelError {
-                    status: 426,
-                    message: "Update Codync to keep using this computer.".to_string(),
-                },
+                version_refused(VersionRefusal {
+                    version: None,
+                    min_app: None,
+                }),
                 true,
             )
             .await;
@@ -885,19 +924,14 @@ impl ActorState {
                             message: msg
                                 .unwrap_or("This device isn't allowed on that computer anymore.")
                                 .to_string(),
+                            version_refusal: None,
                         },
                         true,
                     )
                     .await;
                 } else if code == "unsupportedVersion" {
-                    self.refuse(
-                        ChannelError {
-                            status: 426,
-                            message: "Update Codync to keep using this computer.".to_string(),
-                        },
-                        true,
-                    )
-                    .await;
+                    self.refuse(version_refused(parse_version_refusal(&wire)), true)
+                        .await;
                 } else {
                     self.handle_disconnect(1000).await;
                 }
@@ -944,7 +978,11 @@ impl ActorState {
                             .and_then(|v| v.as_str())
                             .map(ToString::to_string)
                             .unwrap_or_else(|| format!("Host error {status}"));
-                        let _ = call.reply.send(Err(ChannelError { status, message }));
+                        let _ = call.reply.send(Err(ChannelError {
+                            status,
+                            message,
+                            version_refusal: None,
+                        }));
                     } else {
                         let ok_val = inner.get("ok").cloned().unwrap_or(Value::Null);
                         let _ = call.reply.send(Ok(ok_val));
@@ -980,6 +1018,7 @@ impl ActorState {
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("Host error")
                                     .to_string(),
+                                version_refusal: None,
                             });
                             let _ = sub.tx.send(SubEvent::End(err));
                         }
@@ -1086,6 +1125,7 @@ impl ActorState {
                     ChannelError {
                         status: 0,
                         message: "Disconnected.".to_string(),
+                        version_refusal: None,
                     },
                     false,
                 )
@@ -1288,15 +1328,14 @@ async fn run_channel_actor(
 mod tests {
     use super::*;
     use crate::crypto::{
-        b64url, computer_id_raw, derive_channel_keys, hs1_sign_input, transcript_hash, unb64url_n,
-        verify_ed25519, x25519_dh, CHUNK_SIZE,
+        b64url, computer_id_raw, derive_channel_keys, hs1_sign_input, kem_encapsulate,
+        transcript_hash, unb64url, unb64url_n, verify_ed25519, CHUNK_SIZE, KEM_PUB,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::net::TcpListener;
     use tokio_tungstenite::accept_async;
-    use x25519_dalek::{PublicKey, StaticSecret};
 
-    /// Minimal mock `codync-host` `/channel?v=1` server implementing host-side §6 handshake + frames.
+    /// Minimal mock `codync-host` `/channel?v=1` server implementing host-side §6 X-Wing v2 handshake + frames.
     async fn spawn_mock_host(
         host_key: DeviceKey,
         mode: &'static str,
@@ -1321,29 +1360,77 @@ mod tests {
                         return;
                     };
                     let hello: Value = serde_json::from_str(&hello_raw).unwrap();
+                    assert_eq!(hello["t"], "hello");
+                    assert_eq!(hello["v"], 2);
                     let dk = unb64url_n::<32>(hello["dk"].as_str().unwrap()).unwrap();
-                    let ek_d = unb64url_n::<32>(hello["ek"].as_str().unwrap()).unwrap();
+                    let ek_d = unb64url(hello["ek"].as_str().unwrap()).unwrap();
+                    assert_eq!(ek_d.len(), KEM_PUB);
                     let nonce = unb64url_n::<32>(hello["n"].as_str().unwrap()).unwrap();
                     let sig = unb64url_n::<64>(hello["sig"].as_str().unwrap()).unwrap();
                     let cid_raw = computer_id_raw(host_key.public_bytes());
                     verify_ed25519(&dk, &hs1_sign_input(&cid_raw, &dk, &ek_d, &nonce), &sig)
                         .expect("client hs1 sig valid");
 
-                    if mode == "revoke" {
-                        let _ = ws
-                            .close(Some(CloseFrame {
-                                code: CloseCode::from(4003),
-                                reason: "revoked".into(),
-                            }))
-                            .await;
-                        return;
+                    match mode {
+                        "revoke" => {
+                            let _ = ws
+                                .close(Some(CloseFrame {
+                                    code: CloseCode::from(4003),
+                                    reason: "revoked".into(),
+                                }))
+                                .await;
+                            return;
+                        }
+                        "unsupported_with_versions" => {
+                            let reject = json!({
+                                "t": "reject",
+                                "code": "unsupportedVersion",
+                                "message": "Update Codync",
+                                "version": "2.60.0",
+                                "minApp": "2.60.0",
+                            });
+                            let _ = ws.send(Message::Text(reject.to_string().into())).await;
+                            let _ = ws
+                                .close(Some(CloseFrame {
+                                    code: CloseCode::from(4400),
+                                    reason: "rejected".into(),
+                                }))
+                                .await;
+                            return;
+                        }
+                        "unsupported_pre_pq" => {
+                            let reject = json!({
+                                "t": "reject",
+                                "code": "unsupportedVersion",
+                                "message": "Unsupported protocol version",
+                            });
+                            let _ = ws.send(Message::Text(reject.to_string().into())).await;
+                            let _ = ws
+                                .close(Some(CloseFrame {
+                                    code: CloseCode::from(4400),
+                                    reason: "rejected".into(),
+                                }))
+                                .await;
+                            return;
+                        }
+                        "close_4400" => {
+                            let _ = ws
+                                .close(Some(CloseFrame {
+                                    code: CloseCode::from(4400),
+                                    reason: "unsupported".into(),
+                                }))
+                                .await;
+                            return;
+                        }
+                        _ => {}
                     }
 
-                    let host_eph = StaticSecret::from([0x55; 32]);
-                    let ek_h = PublicKey::from(&host_eph).to_bytes();
-                    let th = transcript_hash(&cid_raw, &dk, &ek_d, &nonce, &ek_h);
-                    let hs2_sig = host_key.sign(&th);
-                    let shared = x25519_dh(&host_eph, &ek_d).unwrap();
+                    let (ct, shared) = kem_encapsulate(&ek_d).unwrap();
+                    let th = transcript_hash(&cid_raw, &dk, &ek_d, &nonce, &ct);
+                    let mut hs2_sig = host_key.sign(&th);
+                    if mode == "bad_welcome_sig" {
+                        hs2_sig[0] ^= 0xff;
+                    }
                     let keys = derive_channel_keys(&shared, &th).unwrap();
                     // Swap d2h / h2d on host side!
                     let mut host_codec = FrameCodec::new(crate::crypto::ChannelKeys {
@@ -1353,7 +1440,8 @@ mod tests {
 
                     let welcome = json!({
                         "t": "welcome",
-                        "ek": b64url(&ek_h),
+                        "v": 2,
+                        "ct": b64url(&ct),
                         "sig": b64url(&hs2_sig),
                     });
                     ws.send(Message::Text(welcome.to_string().into()))
@@ -1711,5 +1799,137 @@ mod tests {
         handle.close();
         revoke_server.abort();
         stall_server.abort();
+    }
+
+    #[test]
+    fn app_header_advertises_pq_min_host_version() {
+        assert_eq!(MIN_HOST_VERSION, "2.58.1");
+        assert_eq!(
+            app_header_value("2.58.3"),
+            "desktop/2.58.3; minHost=2.58.1"
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_channel_rejects_bad_welcome_signature_as_identity_mismatch() {
+        let host_key = DeviceKey::from_seed([0xa1; 32]);
+        let device_key = DeviceKey::from_seed([0xa2; 32]);
+        let (bad_url, server) = spawn_mock_host(host_key.clone(), "bad_welcome_sig").await;
+
+        let refused = Arc::new(AtomicUsize::new(0));
+        let refused_clone = refused.clone();
+        let handle = DirectChannelHandle::spawn(DirectChannelConfig::with_defaults(
+            b64url(host_key.public_bytes()),
+            device_key,
+            "2.58.3".into(),
+            Arc::new(move || vec![bad_url.clone()]),
+            Arc::new(|_| {}),
+            Arc::new(move || {
+                refused_clone.fetch_add(1, Ordering::SeqCst);
+            }),
+        ))
+        .unwrap();
+
+        let err = handle
+            .call("hello".into(), json!({}), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, 401);
+        assert!(err.message.contains("identity changed"));
+        assert_eq!(refused.load(Ordering::SeqCst), 1);
+
+        handle.close();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn direct_channel_propagates_unsupported_version_refusal_fields_and_close_4400() {
+        let host_key = DeviceKey::from_seed([0xb1; 32]);
+        let device_key = DeviceKey::from_seed([0xb2; 32]);
+
+        let (newer_url, newer_server) =
+            spawn_mock_host(host_key.clone(), "unsupported_with_versions").await;
+        let refused_newer = Arc::new(AtomicUsize::new(0));
+        let refused_newer_cb = refused_newer.clone();
+        let h_newer = DirectChannelHandle::spawn(DirectChannelConfig::with_defaults(
+            b64url(host_key.public_bytes()),
+            device_key.clone(),
+            "2.58.3".into(),
+            Arc::new(move || vec![newer_url.clone()]),
+            Arc::new(|_| {}),
+            Arc::new(move || {
+                refused_newer_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        ))
+        .unwrap();
+
+        let err = h_newer
+            .call("hello".into(), json!({}), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, 426);
+        assert_eq!(
+            err.version_refusal,
+            Some(VersionRefusal {
+                version: Some("2.60.0".to_string()),
+                min_app: Some("2.60.0".to_string()),
+            })
+        );
+        let err_json = serde_json::to_value(&err).unwrap();
+        assert_eq!(err_json["versionRefusal"]["version"], "2.60.0");
+        assert_eq!(err_json["versionRefusal"]["minApp"], "2.60.0");
+        assert_eq!(refused_newer.load(Ordering::SeqCst), 1);
+        h_newer.close();
+        newer_server.abort();
+
+        let (old_url, old_server) = spawn_mock_host(host_key.clone(), "unsupported_pre_pq").await;
+        let h_old = DirectChannelHandle::spawn(DirectChannelConfig::with_defaults(
+            b64url(host_key.public_bytes()),
+            device_key.clone(),
+            "2.58.3".into(),
+            Arc::new(move || vec![old_url.clone()]),
+            Arc::new(|_| {}),
+            Arc::new(|| {}),
+        ))
+        .unwrap();
+        let err_old = h_old
+            .call("hello".into(), json!({}), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert_eq!(err_old.status, 426);
+        assert_eq!(
+            err_old.version_refusal,
+            Some(VersionRefusal {
+                version: None,
+                min_app: None,
+            })
+        );
+        h_old.close();
+        old_server.abort();
+
+        let (close_url, close_server) = spawn_mock_host(host_key.clone(), "close_4400").await;
+        let h_close = DirectChannelHandle::spawn(DirectChannelConfig::with_defaults(
+            b64url(host_key.public_bytes()),
+            device_key,
+            "2.58.3".into(),
+            Arc::new(move || vec![close_url.clone()]),
+            Arc::new(|_| {}),
+            Arc::new(|| {}),
+        ))
+        .unwrap();
+        let err_close = h_close
+            .call("hello".into(), json!({}), Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert_eq!(err_close.status, 426);
+        assert_eq!(
+            err_close.version_refusal,
+            Some(VersionRefusal {
+                version: None,
+                min_app: None,
+            })
+        );
+        h_close.close();
+        close_server.abort();
     }
 }
