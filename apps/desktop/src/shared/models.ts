@@ -597,6 +597,8 @@ export interface EntryData {
   status?: string
   /** user: taken back from the queue before it went out (`unqueue`); no view reads it (`withoutRemoved`). */
   removed?: boolean
+  /** A queued message Send now handed to the agent, which hasn't said yet whether it takes it: its buttons wait. */
+  steering?: boolean
   clientNonce?: string
   title?: string
   toolKind?: string
@@ -629,6 +631,8 @@ export interface EntryData {
   recommended?: number | null
   /** decision: `false` when only an option answers it (an agent's own question); missing: own words answer it too. */
   ownWords?: boolean
+  /** decision: the bot's chat answered a thread's card for the user, on their word in their message `message`. */
+  forUser?: { message?: string }
   command?: string
   detail?: string
   cwd?: string
@@ -828,6 +832,8 @@ export interface Backend {
   loginProfileSignIn?: 'terminal' | 'browser' | null
   /** The variable names its API key usually goes in, which the key form starts with. */
   loginKeys?: string[]
+  /** True when the host lists this agent's MCP servers per login (`agentMcp`). Absent on older hosts. */
+  agentMcp?: boolean
 }
 
 /** One more login to an agent, beside the one the computer already has: the agent's own sign-in in a folder of the profile's (`account`), or named environment variables (`apiKey`). */

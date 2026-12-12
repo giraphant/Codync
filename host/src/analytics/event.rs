@@ -122,7 +122,11 @@ pub enum Event {
     /// A bot's new Codex session was put in Codex's own Codync section, or wasn't (`agent::bot::codex_section`).
     CodexSessionFiled,
     QueuedMessageRemoved,
+    /// Edit on a queued message (`recallQueued`): back to the message box, or too late.
+    QueuedMessageRecalled,
     TurnStopped,
+    /// A stopped turn's agent didn't wind down within `CANCEL_GRACE`, so the host stopped its process (`agent::bot`).
+    StopForced,
     TurnFinished,
     /// A turn moved on to the bot's next agent (`agent::fallback`).
     AgentFellBack,
@@ -153,6 +157,11 @@ pub enum Event {
     /// The registry OpenCode standing in for an installed 1.x was told to import `auth.json`'s logins again, or
     /// couldn't be (`agent::bot::opencode_logins`, fixed in 2.57.3): `outcome`.
     OpencodeLoginsImported,
+    /// An agent that runs either on its own CLI or on the registry build started for a bot, a one-shot, the model
+    /// list or a sign-in (Antigravity: `agy acp` or the `antigravity-acp` build): `agent`, `server`
+    /// (`cli`/`registry`, `none` when no candidate started for a bot or one-shot) and, unless on the CLI, `fallback`
+    /// (why not the CLI: [`Fallback`](codync_agent::backends::antigravity::Fallback)). Usage readings aren't counted.
+    AgentServerStarted,
     /// Memory's revision moved since a session last heard it (`chat::memory::change_notice`): `outcome` `sent` (one
     /// line naming the files) or `unchanged` (nothing it sees changed, nothing said); `held` when a session taken
     /// up again kept what it heard over its older instructions (`chat::memory::reopened`, fixed in 2.57.1).
@@ -163,9 +172,15 @@ pub enum Event {
     OwnFolderSaveFailed,
     /// Codync started summarizing a bot's chat (`agent::bot::compaction`).
     ContextCompacted,
+    /// A compaction Codync ran with the agent's command failed, or the agent never showed it summarized
+    /// (`reason`: `analytics::CompactionFailure`).
+    ContextCompactionFailed,
     UsageReadFailed,
     /// An agent's model list read from the agent (`agent::auth::model_cache`): `background` when a kept list answered.
     ModelListFetched,
+    /// An agent login's MCP servers read from the agent (`agent::mcp_status`): `outcome`, `reason` when it failed
+    /// (`unavailable` / `failed`), `servers`, `account_servers`, `background`, `seconds`.
+    AgentMcpRead,
     SessionReset,
     /// The user rewound a chat to one of their messages (`agent::bot::rewind`): `outcome` (`rewound` / `failed` with a
     /// `reason`), `folder` (`kept` / `restored` / `unavailable` / `failed`), `removed` entries, `stopped` a turn.
@@ -304,11 +319,19 @@ pub enum Event {
     /// A thread's open `ask_chat` question closed (`outcome`): its bot's `answer_thread` reached it, or its task ended
     /// first.
     ChatAnswered,
+    /// A bot's `answer_thread` came out (`outcome`): it answered its thread's question (`question`), answered the
+    /// thread's choice card for the user on their word (`card`), passed words on (`told`), or was refused (`error`:
+    /// why; `awaits_user` is a thread waiting on the user that a plain answer doesn't reach, the old silent no-op).
+    ThreadAnswered,
     /// Filling a new worktree failed at one file or folder (`stage`: `include`, `link`); the thread starts anyway.
     WorktreeFillFailed,
-    /// A worktree whose task was over, untouched or merged, couldn't be removed, so it stays; sent again at each
-    /// later look while it stays (Git before 2.31 left every one, fixed in #743).
+    /// A worktree whose task was over, untouched or merged, couldn't be removed (`reason`: `locked`, `unlink`, `move`,
+    /// `git`), so it stays; sent again at each later look while it stays (Git before 2.31 left every one, fixed in
+    /// #743).
     WorktreeRemoveFailed,
+    /// Programs a thread left running in its worktree (a sandbox, a dev server started through its shell) were
+    /// stopped (`count`; `when`: `task_end`, `removal`) (`work::leftovers`).
+    OrphanDevServersStopped,
     /// A bot's `recall_task` finished (`outcome`), looking up one task, a query or the latest (`by`).
     WorkRecalled,
     /// Threads that last ended longer ago than the user keeps them were deleted (`count`, `days`) (`work::archive`).
@@ -427,6 +450,12 @@ pub enum Event {
     CloudKeyRemoved,
     /// The user deleted a Codync Cloud computer's snapshots (desktop; phones send their own).
     CloudSnapshotsDeleted,
+    /// The user added a machine already in their provider account as a Codync Cloud computer (desktop; phones send
+    /// their own).
+    CloudComputerImported,
+    /// An added cloud computer's setup moved the bots of the host it ran before to Codync's (`codync-host import
+    /// --moved`).
+    CloudBotsMoved,
     /// A Ko-fi invitation (desktop and terminal UI only; at 3, 30 and 90 active days) was shown; on the desktop, then
     /// opened or dismissed.
     KofiInviteShown,
@@ -449,6 +478,8 @@ pub enum Event {
     ListLayoutChanged,
     /// A folded Threads heading showed a coral mark: whose thread gave it and whether bot threads' status shows.
     ThreadsHeadingMark,
+    /// A desktop reply showed a `**` as it is: a bold that failed to pair up.
+    MarkdownMarkerShown,
     BotDragRefused,
     /// The Bots list's Hidden section was folded or unfolded; a hidden bot was shown again from the list or the palette.
     HiddenSectionToggled,
@@ -560,7 +591,9 @@ impl Event {
             Self::MemoryImported => "memory_imported",
             Self::CodexSessionFiled => "codex_session_filed",
             Self::QueuedMessageRemoved => "queued_message_removed",
+            Self::QueuedMessageRecalled => "queued_message_recalled",
             Self::TurnStopped => "turn_stopped",
+            Self::StopForced => "stop_forced",
             Self::TurnFinished => "turn_finished",
             Self::AgentFellBack => "agent_fell_back",
             Self::ChatModelPicked => "chat_model_picked",
@@ -573,12 +606,15 @@ impl Event {
             Self::HandoffCarried => "handoff_carried",
             Self::AgentRetired => "agent_retired",
             Self::OpencodeLoginsImported => "opencode_logins_imported",
+            Self::AgentServerStarted => "agent_server_started",
             Self::MemoryNotice => "memory_notice",
             Self::OwnFolderVersioned => "own_folder_versioned",
             Self::OwnFolderSaveFailed => "own_folder_save_failed",
             Self::ContextCompacted => "context_compacted",
+            Self::ContextCompactionFailed => "context_compaction_failed",
             Self::UsageReadFailed => "usage_read_failed",
             Self::ModelListFetched => "model_list_fetched",
+            Self::AgentMcpRead => "agent_mcp_read",
             Self::SessionReset => "session_reset",
             Self::ChatRewound => "chat_rewound",
             Self::PermissionAnswered => "permission_answered",
@@ -640,8 +676,10 @@ impl Event {
             Self::ThreadReplied => "thread_replied",
             Self::ChatAsked => "chat_asked",
             Self::ChatAnswered => "chat_answered",
+            Self::ThreadAnswered => "thread_answered",
             Self::WorktreeFillFailed => "worktree_fill_failed",
             Self::WorktreeRemoveFailed => "worktree_remove_failed",
+            Self::OrphanDevServersStopped => "orphan_dev_servers_stopped",
             Self::WorkRecalled => "work_recalled",
             Self::ThreadsDeleted => "threads_deleted",
             Self::OlderThreadsListed => "older_threads_listed",
@@ -710,6 +748,8 @@ impl Event {
             Self::CloudComputerDeleted => "cloud_computer_deleted",
             Self::CloudKeyRemoved => "cloud_key_removed",
             Self::CloudSnapshotsDeleted => "cloud_snapshots_deleted",
+            Self::CloudComputerImported => "cloud_computer_imported",
+            Self::CloudBotsMoved => "cloud_bots_moved",
             Self::KofiInviteShown => "kofi_invite_shown",
             Self::KofiInviteAnswered => "kofi_invite_answered",
             Self::MemoryBothOnAnswered => "memory_both_on_answered",
@@ -721,6 +761,7 @@ impl Event {
             Self::PreviewOpened => "preview_opened",
             Self::ListLayoutChanged => "list_layout_changed",
             Self::ThreadsHeadingMark => "threads_heading_mark",
+            Self::MarkdownMarkerShown => "markdown_marker_shown",
             Self::BotDragRefused => "bot_drag_refused",
             Self::HiddenSectionToggled => "hidden_section_toggled",
             Self::BotUnhidden => "bot_unhidden",

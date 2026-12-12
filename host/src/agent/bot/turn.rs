@@ -1,8 +1,9 @@
 //! Starting a turn and wrapping it up: final reply, notices, the reply to a requesting bot or room, alerts and memory.
 
 use super::background_work::Left;
+use super::fallback::History;
 use super::held::Held;
-use super::{Actor, Conn, Done, HostTurn, Instructions, NoticeStyle, Queued, Reacted, Seg};
+use super::{Actor, Conn, Done, HostTurn, Instructions, NoticeStyle, Queued, Reacted, Seg, SegKind};
 use crate::analytics::{self, TurnEnd, TurnOutcome, TurnSource};
 use crate::chat::context::{self, Missing, Snapshot};
 use crate::chat::memory;
@@ -12,7 +13,7 @@ use crate::remote::push::{self, AlertKind};
 use crate::store::{BotConfig, EntryKind, Lane, now_ms};
 use anyhow::{Result, anyhow};
 use codync_agent::acp::{self, Incoming, StopReason};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
@@ -198,15 +199,6 @@ impl Actor {
         let text = rebuilt.as_deref().unwrap_or(text);
         self.note_detached().await;
         let written = self.written_to_thread(entry_ids);
-        let picked_up = self.hear_thread(&written);
-        let fresh_thread = written.is_empty() && self.session_fresh && self.cfg.is_thread();
-        // What its chat passed on reopened its task (`tell_thread`), in a session that isn't the one that did it.
-        let told = self.told_to_thread(entry_ids);
-        let resumed = (fresh_thread && told > 0)
-            .then(|| work::picked_up(&self.hub.store, &self.cfg, work::Writer::Chat { told }))
-            .flatten();
-        // A task that goes on from another in this thread, in a session that isn't the one that did that work.
-        let went_on = fresh_thread.then(|| work::went_on(&self.hub.store, &self.cfg)).flatten();
         // A question of its bot's among them: the thread's next message answers it.
         work::reply::heard(&self.hub, &self.cfg, entry_ids);
         let session = self.turn_session.clone();
@@ -254,14 +246,27 @@ impl Actor {
         // The user's own `/command` for the agent goes as typed, so the agent runs it; what Codync would add waits
         // for the next message.
         let agent_command = from_user && self.active_group.is_none() && self.is_agent_command(text);
-        if agent_command {
+        let history = if agent_command {
             // The profile stays owed: the first message the agent hears that isn't a command carries it.
             self.session_fresh = false;
             analytics::agent_command_sent(&self.hub, &self.cfg.backend);
+            History::Untold
         } else if !hidden {
             // So does a recap: a command goes without it, and it waits in `relay.recap` for the next message.
-            self.carry_in();
-        }
+            self.carry_in()
+        } else {
+            History::Untold
+        };
+        let picked_up = self.hear_thread(&written, history);
+        let fresh_thread =
+            written.is_empty() && self.session_fresh && self.cfg.is_thread() && history == History::Untold;
+        // What its chat passed on reopened its task (`tell_thread`), in a session that isn't the one that did it.
+        let told = self.told_to_thread(entry_ids);
+        let resumed = (fresh_thread && told > 0)
+            .then(|| work::picked_up(&self.hub.store, &self.cfg, work::Writer::Chat { told }))
+            .flatten();
+        // A task that goes on from another in this thread, in a session that isn't the one that did that work.
+        let went_on = fresh_thread.then(|| work::went_on(&self.hub.store, &self.cfg)).flatten();
         // What the user wrote to a thread says so, after the work itself where the session doesn't hold it.
         let text = &if agent_command || self.cfg.plain {
             text.to_owned()
@@ -327,15 +332,19 @@ impl Actor {
     }
 
     /// A thread's turn for what the user wrote to its thread (`written`) begins: its task keeps their words for its
-    /// report. What goes before the message: the work itself, when the session that did it couldn't be picked up
-    /// and this one is new (not after a rewind: its recap tells the thread as it stands, without what was taken back).
-    fn hear_thread(&mut self, written: &[String]) -> Option<String> {
+    /// report (once per turn, not again on a fallback retry). What goes before the message: the work itself, when the
+    /// session that did it couldn't be picked up and this one is new — unless `carry_in` already carried the thread's
+    /// history (`history`) or a rewind recap is owed.
+    fn hear_thread(&mut self, written: &[String], history: History) -> Option<String> {
         if written.is_empty() {
             return None;
         }
-        let fresh = self.session_fresh && !self.rewind_owed();
-        let picked_up = fresh.then(|| work::picked_up(&self.hub.store, &self.cfg, work::Writer::User)).flatten();
-        work::heard(&self.hub, &self.cfg, written);
+        let fresh = self.session_fresh && !self.rewind_owed() && history == History::Untold;
+        let picked_up =
+            fresh.then(|| work::picked_up(&self.hub.store, &self.cfg, work::Writer::User { written })).flatten();
+        if !self.relay.retrying_turn() {
+            work::heard(&self.hub, &self.cfg, written);
+        }
         picked_up
     }
 
@@ -399,6 +408,7 @@ impl Actor {
         self.stop_requested = false;
         self.stopped_for_message = false;
         self.cancel_deadline = None;
+        self.heard = Instant::now();
         self.exit_tail = None;
         self.agent_error = None;
         self.joined_failure = None;
@@ -406,6 +416,7 @@ impl Actor {
         self.tools.clear();
         self.plan_entry = None;
         self.last_text = None;
+        self.turn_notes.clear();
         self.sent.clear();
         self.reacted = Reacted::No;
         self.joined = false;
@@ -629,6 +640,14 @@ impl Actor {
         self.notice_data(json!({"text": text, "style": NoticeStyle::Info, "stopReason": reason}));
     }
 
+    /// `stop_forced`, with what the turn was doing when its agent ignored the cancel.
+    pub(super) fn report_stop_forced(&self) {
+        let tools: Vec<Value> = self.tools.values().filter_map(|id| self.hub.store.entry(id)).map(|e| e.data).collect();
+        let (tool, streaming) = activity(&tools, &self.seg);
+        let silent = self.heard.elapsed().as_secs();
+        analytics::stop_forced(&self.hub, &self.cfg.backend, self.adapter_name(), tool, streaming, silent);
+    }
+
     /// Ends what an attempt left open: file shares, the last text, unanswered permission cards (they can't be
     /// answered after the turn) and tool calls the agent never closed out (they'd spin forever in the trace).
     pub(super) fn close_attempt(&mut self, failed: bool) {
@@ -638,7 +657,7 @@ impl Actor {
         self.expire_perms();
         for entry_id in self.tools.values() {
             if let Some(mut e) = self.hub.store.entry(entry_id)
-                && matches!(e.data["status"].as_str(), Some("pending" | "in_progress"))
+                && tool_open(&e.data)
             {
                 e.data["status"] = if failed { "failed" } else { "completed" }.into();
                 self.hub.set_entry(entry_id, &e.data);
@@ -674,7 +693,7 @@ impl Actor {
         let (source, work) = (self.source(), self.task_source.kind());
         let (context_bytes, reminders) = (self.turn_context_bytes, self.turn_reminders);
         let refusal_mentions_limit = self.refusal_mentions_limit;
-        let adapter = self.conn.as_ref().and_then(|c| c.sessions.name.as_deref());
+        let adapter = self.adapter_name();
         let end = TurnEnd {
             outcome,
             stop_reason,
@@ -782,9 +801,42 @@ fn turn_alert(failed: bool, stop_reason: &str, quiet: bool) -> Option<AlertKind>
     (stop_reason == "end_turn" && !quiet).then_some(AlertKind::Done)
 }
 
+/// A tool call the agent hasn't closed out yet.
+fn tool_open(data: &Value) -> bool {
+    matches!(data["status"].as_str(), Some("pending" | "in_progress"))
+}
+
+/// What a turn was doing: the kind of a tool call still open (given its tool entries' data), and what it was streaming.
+fn activity<'a>(tools: &'a [Value], seg: &Seg) -> (Option<&'a str>, Option<SegKind>) {
+    let tool = tools.iter().find(|data| tool_open(data)).map(|data| data["toolKind"].as_str().unwrap_or("other"));
+    let streaming = match seg {
+        Seg::Open { kind, .. } => Some(*kind),
+        Seg::None => None,
+    };
+    (tool, streaming)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_forced_stop_names_what_the_turn_was_doing() {
+        let tools = [
+            json!({"status": "completed", "toolKind": "read"}),
+            json!({"status": "in_progress", "toolKind": "execute"}),
+        ];
+        assert_eq!(activity(&tools, &Seg::None), (Some("execute"), None));
+        assert_eq!(activity(&[json!({"status": "pending"})], &Seg::None), (Some("other"), None));
+        let thought = Seg::Open {
+            kind: SegKind::Thought,
+            entry_id: String::new(),
+            buf: String::new(),
+            flushed: Instant::now(),
+            dirty: false,
+        };
+        assert_eq!(activity(&tools[..1], &thought), (None, Some(SegKind::Thought)));
+    }
 
     #[test]
     fn only_finished_threads_alert() {
