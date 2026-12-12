@@ -1,6 +1,6 @@
 [package]
 name = "codync-solo-tauri"
-version = "2.58.3"
+version = "2.60.0"
 edition = "2024"
 description = "Codync Solo (Tauri v2 + WKWebView): pure remote E2E Direct Channel client"
 license = "Apache-2.0"

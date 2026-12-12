@@ -95,8 +95,10 @@ if [[ ! -d "$BUILT_APP" ]]; then
 fi
 
 echo "==> Verifying client-only bundle hygiene..."
-if find "$BUILT_APP" \( -iname "*codync-host*" -o -iname "*CodyncScreen*" -o -iname "*posthog*" -o -iname "*clerk*" \) | grep -q .; then
+hygiene_hits="$(find "$BUILT_APP" \( -iname "*codync-host*" -o -iname "*CodyncScreen*" -o -iname "*posthog*" -o -iname "*clerk*" \))"
+if [[ -n "$hygiene_hits" ]]; then
   echo "Error: Forbidden host/screen/telemetry artifact detected inside ${APP_NAME}.app!" >&2
+  printf '%s\n' "$hygiene_hits" >&2
   exit 1
 fi
 

@@ -27,6 +27,10 @@ html {
 .whats-new-backdrop {
   -webkit-backdrop-filter: blur(10px);
 }
+/* WebKit prefix pairing for ThreadUsage's ticked progress bar (usage-ring.css). */
+.progress-track.usage-ticks {
+  -webkit-mask-image: repeating-linear-gradient(to right, #000 0 2.5px, transparent 2.5px 4px);
+}
 :is(.card-form, .settings-computers, .market-scroll, .market-panel-scroll, .details-scroll, .bot-form, .group-scroll, .routine-form, .bot-conversation-scroll, .create-body, .import-body, .bot-template-body)::before,
 :is(.card-form, .settings-computers, .market-scroll, .market-panel-scroll, .details-scroll, .bot-form, .group-scroll, .routine-form, .bot-conversation-scroll, .create-body, .import-body, .bot-template-body)::after {
   -webkit-backdrop-filter: blur(12px);

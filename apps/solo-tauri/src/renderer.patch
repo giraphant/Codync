@@ -846,8 +846,8 @@ diff --git a/apps/desktop/src/renderer/views/settings/PairRemoteSheet.tsx b/apps
 new file mode 100644
 --- /dev/null
 +++ b/apps/desktop/src/renderer/views/settings/PairRemoteSheet.tsx
-@@ -0,0 +1,144 @@
-+import { useEffect, useState } from 'react'
+@@ -0,0 +1,172 @@
++import { useEffect, useRef, useState } from 'react'
 +import { formatCheckCode, parsePairingLink } from '@shared/direct'
 +import { Button, CardSection, Reveal, Spinner } from '../../components/Controls'
 +import { ModalHeader, Sheet } from '../../components/Overlay'
@@ -863,35 +863,63 @@ new file mode 100644
 +  const [link, setLink] = useState('')
 +  const [addressOverride, setAddressOverride] = useState('')
 +  const [localError, setLocalError] = useState<string | null>(null)
++  const [submitting, setSubmitting] = useState(false)
++  const submittingRef = useRef(false)
++  const attemptRef = useRef(0)
 +  const pairing = direct.state.pairing
++  const cancelPairRef = useRef(direct.cancelPair)
++  cancelPairRef.current = direct.cancelPair
 +
-+  const busy = pairing.kind === 'connecting' || pairing.kind === 'waitingApproval'
++  const busy = submitting || pairing.kind === 'connecting' || pairing.kind === 'waitingApproval'
 +  const preview = link.trim() ? parsePairingLink(link, addressOverride) : null
 +
 +  useEffect(() => {
 +    if (!open) {
++      const cancelNeeded = submittingRef.current
++      attemptRef.current += 1
++      submittingRef.current = false
++      setSubmitting(false)
++      if (cancelNeeded) cancelPairRef.current()
 +      setLocalError(null)
 +    }
 +  }, [open])
 +
 +  const close = () => {
-+    if (busy) direct.cancelPair()
++    const cancelNeeded = submittingRef.current || busy
++    attemptRef.current += 1
++    submittingRef.current = false
++    setSubmitting(false)
++    if (cancelNeeded) cancelPairRef.current()
 +    setLocalError(null)
 +    onClose()
 +  }
 +
 +  const startPairing = async () => {
++    if (busy) return
 +    setLocalError(null)
 +    const parsed = parsePairingLink(link, addressOverride)
 +    if (!parsed.ok) return setLocalError(parsed.message)
-+    const result = await direct.pair({ link, addressOverride: addressOverride.trim() || undefined })
-+    if (result.ok) {
-+      setLink('')
-+      setAddressOverride('')
-+      setLocalError(null)
-+      onClose()
-+    } else {
-+      setLocalError(result.message)
++    const attempt = ++attemptRef.current
++    submittingRef.current = true
++    setSubmitting(true)
++    try {
++      const result = await direct.pair({ link, addressOverride: addressOverride.trim() || undefined })
++      if (attempt !== attemptRef.current) return
++      submittingRef.current = false
++      setSubmitting(false)
++      if (result.ok) {
++        setLink('')
++        setAddressOverride('')
++        setLocalError(null)
++        onClose()
++      } else {
++        setLocalError(result.message)
++      }
++    } finally {
++      if (attempt === attemptRef.current) {
++        submittingRef.current = false
++        setSubmitting(false)
++      }
 +    }
 +  }
 +

@@ -26,7 +26,8 @@ use crate::storage::{ClientPrefs, Storage};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use tokio::sync::Mutex;
 use tauri::http::{Response, StatusCode};
 use tauri::{
     AppHandle, Emitter, Manager, State, Theme, TitleBarStyle, WebviewUrl, WebviewWindowBuilder,
@@ -121,13 +122,17 @@ async fn direct_state(state: State<'_, AppState>) -> Result<DirectState, String>
 async fn direct_pair(
     state: State<'_, AppState>,
     input: DirectPairingInput,
+    attempt_id: Option<String>,
 ) -> Result<WirePairReply, String> {
-    Ok(state.direct.pair(input).await)
+    Ok(state.direct.pair(input, attempt_id).await)
 }
 
 #[tauri::command]
-async fn direct_cancel_pair(state: State<'_, AppState>) -> Result<(), String> {
-    state.direct.cancel_pair().await;
+async fn direct_cancel_pair(
+    state: State<'_, AppState>,
+    attempt_id: Option<String>,
+) -> Result<(), String> {
+    state.direct.cancel_pair(attempt_id).await;
     Ok(())
 }
 
@@ -310,35 +315,35 @@ async fn app_read_clipboard_files() -> Result<Vec<WirePickedFile>, String> {
 // ---- Tauri IPC Commands: Notifications & App UX ----
 
 #[tauri::command]
-fn notifications_enabled(state: State<'_, AppState>) -> bool {
-    state
-        .prefs
-        .lock()
-        .map(|p| p.system_notifications)
-        .unwrap_or(false)
+async fn notifications_enabled(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.prefs.lock().await.system_notifications)
 }
 
 #[tauri::command]
-fn notifications_set_enabled(state: State<'_, AppState>, on: bool) -> bool {
-    let mut guard = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
-    guard.system_notifications = on;
-    let _ = state.storage.save_prefs(&guard);
-    guard.system_notifications
+async fn notifications_set_enabled(state: State<'_, AppState>, on: bool) -> Result<bool, String> {
+    let mut guard = state.prefs.lock().await;
+    if guard.system_notifications != on {
+        let mut next = guard.clone();
+        next.system_notifications = on;
+        match state.storage.save_prefs(&next) {
+            Ok(()) => *guard = next,
+            Err(err) => {
+                eprintln!("[codync-solo] failed to persist notification preference: {err}");
+            }
+        }
+    }
+    Ok(guard.system_notifications)
 }
 
 #[tauri::command]
-fn notifications_show(
+async fn notifications_show(
     app: AppHandle<Wry>,
     state: State<'_, AppState>,
     alert: DesktopAlertInput,
-) {
-    let enabled = state
-        .prefs
-        .lock()
-        .map(|p| p.system_notifications)
-        .unwrap_or(false);
+) -> Result<(), String> {
+    let enabled = state.prefs.lock().await.system_notifications;
     if !enabled {
-        return;
+        return Ok(());
     }
     let _ = app
         .notification()
@@ -346,6 +351,7 @@ fn notifications_show(
         .title(&alert.title)
         .body(&alert.body)
         .show();
+    Ok(())
 }
 
 #[tauri::command]
@@ -391,28 +397,33 @@ fn app_set_attention(app: AppHandle<Wry>, needs_attention: bool) {
 }
 
 #[tauri::command]
-fn app_appearance(state: State<'_, AppState>) -> String {
-    state
-        .prefs
-        .lock()
-        .map(|p| p.appearance.clone())
-        .unwrap_or_else(|_| "system".to_string())
+async fn app_appearance(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state.prefs.lock().await.appearance.clone())
 }
 
 #[tauri::command]
-fn app_set_appearance(
+async fn app_set_appearance(
     app: AppHandle<Wry>,
     state: State<'_, AppState>,
     value: String,
-) -> String {
+) -> Result<String, String> {
     let selected = parse_appearance(&value).to_string();
-    {
-        let mut guard = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
-        guard.appearance = selected.clone();
-        let _ = state.storage.save_prefs(&guard);
-    }
-    apply_window_theme(&app, &selected);
-    selected
+    let applied = {
+        let mut guard = state.prefs.lock().await;
+        if guard.appearance != selected {
+            let mut next = guard.clone();
+            next.appearance = selected;
+            match state.storage.save_prefs(&next) {
+                Ok(()) => *guard = next,
+                Err(err) => {
+                    eprintln!("[codync-solo] failed to persist appearance preference: {err}");
+                }
+            }
+        }
+        guard.appearance.clone()
+    };
+    apply_window_theme(&app, &applied);
+    Ok(applied)
 }
 
 #[tauri::command]
@@ -432,13 +443,15 @@ fn app_log_error(message: String) {
 }
 
 #[tauri::command]
-async fn app_reset_all_data(state: State<'_, AppState>) -> Result<(), String> {
-    state.files.cancel_all().await;
-    state.direct.reset_all_data().await?;
-    {
-        let mut guard = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
+async fn app_reset_all_data(app: AppHandle<Wry>, state: State<'_, AppState>) -> Result<(), String> {
+    let default_appearance = {
+        let mut guard = state.prefs.lock().await;
+        state.files.cancel_all().await;
+        state.direct.reset_all_data().await?;
         *guard = ClientPrefs::default();
-    }
+        guard.appearance.clone()
+    };
+    apply_window_theme(&app, &default_appearance);
     Ok(())
 }
 

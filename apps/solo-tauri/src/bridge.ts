@@ -62,7 +62,7 @@ const DEFAULT_BOOT: TauriBootConfig = {
   appName: 'Codync Solo',
   appScheme: 'codync',
   hostPort: 0,
-  appVersion: '2.58.3',
+  appVersion: '2.60.0',
   clientOnly: true,
   computerName: 'Mac',
   openedAtLogin: false,
@@ -175,8 +175,15 @@ export function createTauriBridge(runtime: TauriRuntime, bootOverride?: Partial<
   }
 
   const hub = createEventHub(runtime)
+  const streamPrefix =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10)
   let streamSeq = 0
+  let pairSeq = 0
+  let activePairId: string | null = null
   const streams = new Map<string, { onData: (line: string) => void; onEnd: (error: CallError | null) => void }>()
+  const streamClosers = new Map<string, () => void>()
 
   const streamDataReady = hub.ensure<WireStreamData>('direct:stream:data').ready
   const streamEndReady = hub.ensure<WireStreamEnd>('direct:stream:end').ready
@@ -188,13 +195,14 @@ export function createTauriBridge(runtime: TauriRuntime, bootOverride?: Partial<
   hub.subscribe<WireStreamEnd>('direct:stream:end', (msg) => {
     const entry = streams.get(msg.id)
     streams.delete(msg.id)
+    streamClosers.delete(msg.id)
     entry?.onEnd(msg.error)
   })
 
   runtime.onPageHide?.(() => {
-    const ids = [...streams.keys()]
+    for (const close of [...streamClosers.values()]) close()
+    streamClosers.clear()
     streams.clear()
-    for (const id of ids) void runtime.invoke('direct_stream_close', { id }).catch(noop)
   })
 
   let lastAttention: boolean | null = null
@@ -246,10 +254,23 @@ export function createTauriBridge(runtime: TauriRuntime, bootOverride?: Partial<
     direct: {
       state: () => runtime.invoke<DirectState>('direct_state'),
       onChange: (cb) => hub.subscribe<DirectState>('direct:change', cb),
-      pair: (input: DirectPairingInput) =>
-        runtime.invoke<{ ok: true; computer: DirectComputer } | { ok: false; message: string }>('direct_pair', { input }),
+      pair: (input: DirectPairingInput) => {
+        const attemptId = `${streamPrefix}:pair:${++pairSeq}`
+        activePairId = attemptId
+        return runtime
+          .invoke<{ ok: true; computer: DirectComputer } | { ok: false; message: string }>('direct_pair', {
+            input,
+            attemptId,
+          })
+          .finally(() => {
+            if (activePairId === attemptId) activePairId = null
+          })
+      },
       cancelPair: () => {
-        void runtime.invoke('direct_cancel_pair').catch(noop)
+        const attemptId = activePairId
+        if (!attemptId) return
+        activePairId = null
+        void runtime.invoke('direct_cancel_pair', { attemptId }).catch(noop)
       },
       remove: (computerId: string) => runtime.invoke<void>('direct_remove', { computerId }),
       updateUrls: (computerId: string, urls: string[]) =>
@@ -272,9 +293,13 @@ export function createTauriBridge(runtime: TauriRuntime, bootOverride?: Partial<
         return result.value
       },
       stream(computerId: string, path: string, onData: (line: string) => void, onEnd: (error: CallError | null) => void) {
-        const id = `s${++streamSeq}`
+        const id = `${streamPrefix}:${++streamSeq}`
         let closed = false
+        let needsNativeClose = false
+        let closeScheduled = false
         let openStarted = false
+        let openDone = false
+        let nativeCloseSent = false
         streams.set(id, { onData, onEnd })
         const openPromise = streamsReady
           .then(() => {
@@ -285,20 +310,38 @@ export function createTauriBridge(runtime: TauriRuntime, bootOverride?: Partial<
           .catch((error: unknown) => {
             const entry = streams.get(id)
             streams.delete(id)
+            streamClosers.delete(id)
             if (entry && !closed) {
               entry.onEnd({ status: 0, message: error instanceof Error ? error.message : String(error) })
             }
           })
-        return () => {
-          if (closed) return
-          closed = true
-          if (!streams.delete(id)) return
-          void openPromise.finally(() => {
-            if (openStarted) {
-              void runtime.invoke('direct_stream_close', { id }).catch(noop)
-            }
+          .finally(() => {
+            openDone = true
           })
+        const flushClose = () => {
+          streamClosers.delete(id)
+          if (nativeCloseSent || !openStarted) return
+          nativeCloseSent = true
+          void runtime.invoke('direct_stream_close', { id }).catch(noop)
         }
+        const close = (immediate: boolean) => {
+          if (!closed) {
+            closed = true
+            needsNativeClose = streams.delete(id)
+          }
+          if (!needsNativeClose) {
+            streamClosers.delete(id)
+            return
+          }
+          if (immediate || openDone) {
+            flushClose()
+          } else if (!closeScheduled) {
+            closeScheduled = true
+            void openPromise.finally(flushClose)
+          }
+        }
+        streamClosers.set(id, () => close(true))
+        return () => close(false)
       },
     },
 

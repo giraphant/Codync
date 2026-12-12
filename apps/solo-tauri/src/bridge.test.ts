@@ -110,7 +110,7 @@ describe('createTauriBridge', () => {
     })
 
     const defaultBridge = createTauriBridge(mock.runtime)
-    assert.equal(defaultBridge.appVersion, '2.58.3')
+    assert.equal(defaultBridge.appVersion, '2.60.0')
     assert.doesNotThrow(() => defaultBridge.island.track({ event: 'island_composition_reset' }))
 
     const bridge = createTauriBridge(mock.runtime)
@@ -213,6 +213,135 @@ describe('createTauriBridge', () => {
     await new Promise((r) => setTimeout(r, 10))
     assert.deepEqual(order, ['open-start', 'open-done', 'close'])
   })
+
+  it('sends direct_stream_close immediately on pagehide when direct_stream_open is in flight', async () => {
+    const order: string[] = []
+    let releaseOpen!: () => void
+    const mock = createMockRuntime()
+    mock.reply('direct_stream_open', () => {
+      order.push('open-start')
+      return new Promise<void>((resolve) => {
+        releaseOpen = () => {
+          order.push('open-done')
+          resolve()
+        }
+      })
+    })
+    mock.reply('direct_stream_close', () => {
+      order.push('close')
+    })
+
+    const bridge = createTauriBridge(mock.runtime)
+    bridge.direct.stream('cid-1', '/events?since=0', () => {}, () => {})
+    await new Promise((r) => setTimeout(r, 10))
+    assert.deepEqual(order, ['open-start'])
+
+    mock.triggerPageHide()
+    assert.deepEqual(order, ['open-start', 'close'])
+
+    releaseOpen()
+    await new Promise((r) => setTimeout(r, 10))
+    assert.deepEqual(order, ['open-start', 'close', 'open-done'])
+  })
+
+  it('flushes direct_stream_close on pagehide after mid-open unsubscribe without duplicating close', async () => {
+    const order: string[] = []
+    let releaseOpen!: () => void
+    const mock = createMockRuntime()
+    mock.reply('direct_stream_open', () => {
+      order.push('open-start')
+      return new Promise<void>((resolve) => {
+        releaseOpen = () => {
+          order.push('open-done')
+          resolve()
+        }
+      })
+    })
+    mock.reply('direct_stream_close', () => {
+      order.push('close')
+    })
+
+    const bridge = createTauriBridge(mock.runtime)
+    const unsub = bridge.direct.stream('cid-1', '/events?since=0', () => {}, () => {})
+    await new Promise((r) => setTimeout(r, 10))
+    unsub()
+    assert.deepEqual(order, ['open-start'])
+
+    mock.triggerPageHide()
+    assert.deepEqual(order, ['open-start', 'close'])
+
+    releaseOpen()
+    await new Promise((r) => setTimeout(r, 10))
+    assert.deepEqual(order, ['open-start', 'close', 'open-done'])
+  })
+
+  it('assigns non-colliding stream IDs across bridge instances (page reloads)', async () => {
+    const mock = createMockRuntime()
+    const firstBridge = createTauriBridge(mock.runtime)
+    const secondBridge = createTauriBridge(mock.runtime)
+
+    firstBridge.direct.stream('cid-1', '/events?since=0', () => {}, () => {})
+    secondBridge.direct.stream('cid-1', '/events?since=0', () => {}, () => {})
+    await new Promise((r) => setTimeout(r, 10))
+
+    const ids = mock.calls
+      .filter((c) => c.cmd === 'direct_stream_open')
+      .map((c) => c.args?.id as string)
+    assert.equal(ids.length, 2)
+    assert.notEqual(ids[0], ids[1])
+  })
+
+  it('forwards matching pairing attemptId across immediate cancelPair', async () => {
+    let releasePair!: () => void
+    const mock = createMockRuntime()
+    mock.reply('direct_pair', () => new Promise((resolve) => {
+      releasePair = () => resolve({ ok: false, message: 'Pairing cancelled.' })
+    }))
+
+    const bridge = createTauriBridge(mock.runtime)
+    const pending = bridge.direct.pair({ link: 'codync://pair?v=4&id=c1' })
+    bridge.direct.cancelPair()
+    await new Promise((r) => setTimeout(r, 10))
+
+    const pairCall = mock.calls.find((c) => c.cmd === 'direct_pair')
+    const cancelCall = mock.calls.find((c) => c.cmd === 'direct_cancel_pair')
+    assert.ok(typeof pairCall?.args?.attemptId === 'string' && pairCall.args.attemptId.length > 0)
+    assert.equal(cancelCall?.args?.attemptId, pairCall.args.attemptId)
+
+    releasePair()
+    await pending
+  })
+
+  it('ignores duplicate or post-completion cancelPair calls without sending unscoped cancellation', async () => {
+    let releasePair!: () => void
+    const mock = createMockRuntime()
+    mock.reply('direct_pair', () => new Promise((resolve) => {
+      releasePair = () => resolve({ ok: false, message: 'Pairing cancelled.' })
+    }))
+
+    const bridge = createTauriBridge(mock.runtime)
+    bridge.direct.cancelPair()
+    assert.equal(mock.calls.filter((c) => c.cmd === 'direct_cancel_pair').length, 0)
+
+    const p1 = bridge.direct.pair({ link: 'codync://pair?v=4&id=c1' })
+    bridge.direct.cancelPair()
+    bridge.direct.cancelPair()
+    await new Promise((r) => setTimeout(r, 10))
+
+    const cancelCalls = mock.calls.filter((c) => c.cmd === 'direct_cancel_pair')
+    assert.equal(cancelCalls.length, 1)
+
+    releasePair()
+    await p1
+
+    const p2 = bridge.direct.pair({ link: 'codync://pair?v=4&id=c2' })
+    releasePair()
+    await p2
+    bridge.direct.cancelPair()
+    await new Promise((r) => setTimeout(r, 10))
+
+    assert.equal(mock.calls.filter((c) => c.cmd === 'direct_cancel_pair').length, 1)
+  })
 })
 
 describe('shouldStartWindowDrag (WKWebView drag region shim)', () => {
@@ -238,6 +367,21 @@ describe('shouldStartWindowDrag (WKWebView drag region shim)', () => {
     assert.equal(shouldStartWindowDrag(button, { button: 0, clientX: 200, clientY: 16, detail: 1 }, false), false)
     assert.equal(shouldStartWindowDrag(insideNoDrag, { button: 0, clientX: 200, clientY: 16, detail: 1 }, false), false)
     assert.equal(shouldStartWindowDrag(spacer, { button: 0, clientX: 200, clientY: 16, detail: 1 }, true), false)
+  })
+
+  it('blocks dragging on call bar, overlay backdrops, update badge, work path chip, and panel thread top chrome', () => {
+    const windowBar = node(['.window-bar', '.drag'])
+    const callBar = node(['.call'], windowBar)
+    const modalDim = node(['.modal-dim'], windowBar)
+    const updateBadge = node(['.update-badge'], windowBar)
+    const whereCopy = node(['.work-where-copy'], windowBar)
+    const panelThreadChrome = node(['.panel-pane .thread-chat .top-chrome'], windowBar)
+
+    assert.equal(shouldStartWindowDrag(callBar, { button: 0, clientX: 200, clientY: 16, detail: 1 }, false), false)
+    assert.equal(shouldStartWindowDrag(modalDim, { button: 0, clientX: 200, clientY: 16, detail: 1 }, false), false)
+    assert.equal(shouldStartWindowDrag(updateBadge, { button: 0, clientX: 200, clientY: 16, detail: 1 }, false), false)
+    assert.equal(shouldStartWindowDrag(whereCopy, { button: 0, clientX: 200, clientY: 16, detail: 1 }, false), false)
+    assert.equal(shouldStartWindowDrag(panelThreadChrome, { button: 0, clientX: 200, clientY: 16, detail: 1 }, false), false)
   })
 
   it('supports .workflow-viewport.chrome-hidden top strip away from traffic lights', () => {
