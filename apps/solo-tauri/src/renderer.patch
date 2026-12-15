@@ -561,7 +561,7 @@ diff --git a/apps/desktop/src/renderer/views/island-summary.ts b/apps/desktop/sr
      bots: app.roster
        .filter((i) => !isGroup(i.bot))
        .map((i) => islandBot(i.store, i.bot, refKey(i.ref), many ? `${i.bot.name} · ${i.computer.name}` : i.bot.name)),
-     permissions: app.roster.flatMap(pendingCards),
+     permissions: [...app.roster, ...app.conversations].flatMap(pendingCards),
 -    usage: app.local?.usage.providers ?? [],
 +    usage: usageSource?.usage.providers ?? [],
    }

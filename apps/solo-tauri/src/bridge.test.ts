@@ -110,7 +110,7 @@ describe('createTauriBridge', () => {
     })
 
     const defaultBridge = createTauriBridge(mock.runtime)
-    assert.equal(defaultBridge.appVersion, '2.60.0')
+    assert.equal(defaultBridge.appVersion, '2.63.0')
     assert.doesNotThrow(() => defaultBridge.island.track({ event: 'island_composition_reset' }))
 
     const bridge = createTauriBridge(mock.runtime)
@@ -151,6 +151,37 @@ describe('createTauriBridge', () => {
     await new Promise((r) => setTimeout(r, 10))
     mock.triggerPageHide()
     assert.ok(mock.calls.some((c) => c.cmd === 'direct_stream_close'))
+    assert.ok(mock.calls.some((c) => c.cmd === 'previews_clear'))
+  })
+
+  it('forwards notification levels and PDF preview IPC payloads cleanly', async () => {
+    const mock = createMockRuntime()
+    mock.reply('notifications_level', () => 'off')
+    mock.reply('notifications_set_level', (args) => args?.level)
+    mock.reply('previews_show', (args) => `codync-preview://${String(args?.id ?? '')}`)
+
+    const bridge = createTauriBridge(mock.runtime)
+    assert.equal(await bridge.notifications.level(), 'off')
+    assert.equal(await bridge.notifications.setLevel('important'), 'important')
+    bridge.notifications.show({
+      ref: 'c1/b1',
+      kind: 'done',
+      title: 'Bot',
+      body: 'Finished',
+      rings: ['all', 'important'],
+    })
+    const showNotif = mock.calls.find((c) => c.cmd === 'notifications_show')
+    assert.deepEqual((showNotif?.args?.alert as { rings?: string[] })?.rings, ['all', 'important'])
+
+    const pdf = new TextEncoder().encode('%PDF-1.4\n%%EOF')
+    const previewId = '00000000-0000-4000-8000-000000000002'
+    const url = await bridge.previews.show(previewId, pdf)
+    assert.equal(url, `codync-preview://${previewId}`)
+    const previewShowCall = mock.calls.find((c) => c.cmd === 'previews_show')
+    assert.equal(previewShowCall?.args?.pdfBase64, bytesToBase64(pdf))
+
+    await bridge.previews.hide(previewId)
+    assert.ok(mock.calls.some((c) => c.cmd === 'previews_hide' && c.args?.id === previewId))
   })
 
   it('encodes binary payloads for artifacts and files via base64 and flags oversized selections', async () => {

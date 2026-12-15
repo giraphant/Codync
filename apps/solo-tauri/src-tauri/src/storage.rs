@@ -34,24 +34,62 @@ const KEY_PREFIX_RAW: &[u8] = b"RAW:";
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+pub fn parse_notification_level(raw: &str) -> &'static str {
+    match raw {
+        "all" => "all",
+        "important" => "important",
+        "needed" => "needed",
+        _ => "off",
+    }
+}
+
+/// Whether an alert should show at this device's notification level (mirrors `shared/alerts.ts`).
+/// A host from before notification levels omits `rings`, in which case any non-`off` level shows it.
+pub fn alert_shows(level: &str, rings: Option<&[String]>) -> bool {
+    let normalized = parse_notification_level(level);
+    if normalized == "off" {
+        return false;
+    }
+    match rings {
+        None => true,
+        Some(list) => list.iter().any(|r| r == normalized),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientPrefs {
     #[serde(default = "default_appearance")]
     pub appearance: String,
+    #[serde(default = "default_notification_level")]
+    pub notification_level: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawClientPrefs {
+    #[serde(default = "default_appearance")]
+    appearance: String,
     #[serde(default)]
-    pub system_notifications: bool,
+    notification_level: Option<String>,
+    /// Legacy boolean preference from Solo <= 2.60.0 (`true` migrates to `"all"`).
+    #[serde(default)]
+    system_notifications: Option<bool>,
 }
 
 fn default_appearance() -> String {
     "system".to_string()
 }
 
+fn default_notification_level() -> String {
+    "off".to_string()
+}
+
 impl Default for ClientPrefs {
     fn default() -> Self {
         Self {
             appearance: default_appearance(),
-            system_notifications: false,
+            notification_level: default_notification_level(),
         }
     }
 }
@@ -381,7 +419,20 @@ impl Storage {
         let Ok(raw) = fs::read_to_string(self.prefs_path()) else {
             return ClientPrefs::default();
         };
-        serde_json::from_str::<ClientPrefs>(&raw).unwrap_or_default()
+        let Ok(parsed) = serde_json::from_str::<RawClientPrefs>(&raw) else {
+            return ClientPrefs::default();
+        };
+        let notification_level = match parsed.notification_level {
+            Some(level) => parse_notification_level(&level).to_string(),
+            None => match parsed.system_notifications {
+                Some(true) => "all".to_string(),
+                _ => "off".to_string(),
+            },
+        };
+        ClientPrefs {
+            appearance: parsed.appearance,
+            notification_level,
+        }
     }
 
     pub fn save_prefs(&self, prefs: &ClientPrefs) -> Result<()> {
@@ -492,12 +543,56 @@ mod tests {
 
         let prefs = ClientPrefs {
             appearance: "dark".into(),
-            system_notifications: true,
+            notification_level: "important".into(),
         };
         storage.save_prefs(&prefs).unwrap();
         assert_eq!(storage.load_prefs(), prefs);
 
+        // Legacy boolean `systemNotifications` migrates cleanly (`true` -> `"all"`, `false` -> `"off"`).
+        fs::write(
+            storage.prefs_path(),
+            br#"{"appearance":"dark","systemNotifications":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            storage.load_prefs(),
+            ClientPrefs {
+                appearance: "dark".into(),
+                notification_level: "all".into(),
+            }
+        );
+
+        fs::write(
+            storage.prefs_path(),
+            br#"{"appearance":"light","systemNotifications":false}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            storage.load_prefs(),
+            ClientPrefs {
+                appearance: "light".into(),
+                notification_level: "off".into(),
+            }
+        );
+
         storage.reset_all().unwrap();
+    }
+
+    #[test]
+    fn notification_level_filtering_matches_shared_alerts_rules() {
+        assert!(!alert_shows("off", None));
+        assert!(!alert_shows("off", Some(&["all".to_string()])));
+        assert!(alert_shows("all", None));
+        assert!(alert_shows("important", None));
+        assert!(alert_shows("needed", None));
+
+        let important = vec!["all".to_string(), "important".to_string()];
+        assert!(alert_shows("all", Some(&important)));
+        assert!(alert_shows("important", Some(&important)));
+        assert!(!alert_shows("needed", Some(&important)));
+
+        let silent: Vec<String> = Vec::new();
+        assert!(!alert_shows("all", Some(&silent)));
     }
 
     #[test]
@@ -526,7 +621,7 @@ mod tests {
             .unwrap();
         let legacy_prefs = ClientPrefs {
             appearance: "dark".into(),
-            system_notifications: true,
+            notification_level: "all".into(),
         };
         legacy_storage.save_prefs(&legacy_prefs).unwrap();
 

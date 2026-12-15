@@ -13,6 +13,7 @@ pub mod direct;
 pub mod files;
 pub mod menu;
 pub mod pairing;
+pub mod previews;
 pub mod storage;
 
 use crate::artifacts::ArtifactStore;
@@ -22,7 +23,8 @@ use crate::files::{
     validate_shared_file, FileSaveManager, SharedFileMeta, WirePickedFile,
 };
 use crate::pairing::{DirectComputer, DirectPairingInput};
-use crate::storage::{ClientPrefs, Storage};
+use crate::previews::{PreviewStore, PREVIEW_SCHEME};
+use crate::storage::{alert_shows, parse_notification_level, ClientPrefs, Storage};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +47,7 @@ pub(crate) const APP_NAME: &str = "Codync Solo";
 struct AppState {
     direct: DirectManager,
     artifacts: ArtifactStore,
+    previews: PreviewStore,
     files: FileSaveManager,
     storage: Storage,
     prefs: Mutex<ClientPrefs>,
@@ -56,6 +59,8 @@ struct AppState {
 struct DesktopAlertInput {
     title: String,
     body: String,
+    #[serde(default)]
+    rings: Option<Vec<String>>,
 }
 
 fn computer_name() -> String {
@@ -98,6 +103,21 @@ fn parse_appearance(raw: &str) -> &'static str {
         "dark" => "dark",
         _ => "system",
     }
+}
+
+fn should_allow_navigation(url: &Url, preview_active: bool) -> bool {
+    let scheme = url.scheme();
+    // While a shared PDF is previewed, keep any link inside the PDF from navigating
+    // the app or loading external pages (mirrors Electron's `keepArtifactsInFrame`).
+    if preview_active {
+        return scheme == PREVIEW_SCHEME;
+    }
+    // On macOS, Wry passes subframe navigations here too; allow http(s) so sandboxed
+    // BrowserTab preview iframes render, while blocking file:/javascript:/smb:/etc.
+    matches!(
+        scheme,
+        "tauri" | "codync-artifact" | "codync-preview" | "about" | "blob" | "http" | "https"
+    )
 }
 
 fn apply_window_theme(app: &AppHandle<Wry>, appearance: &str) {
@@ -220,6 +240,27 @@ fn artifacts_open_in_browser(
         .map_err(|e| format!("Failed to open artifact in browser: {e}"))
 }
 
+// ---- Tauri IPC Commands: Shared PDF Previews ----
+
+#[tauri::command]
+fn previews_show(
+    state: State<'_, AppState>,
+    id: String,
+    pdf_base64: String,
+) -> Result<String, String> {
+    state.previews.show_base64(&id, &pdf_base64)
+}
+
+#[tauri::command]
+fn previews_hide(state: State<'_, AppState>, id: String) {
+    state.previews.hide(&id);
+}
+
+#[tauri::command]
+fn previews_clear(state: State<'_, AppState>) {
+    state.previews.clear();
+}
+
 // ---- Tauri IPC Commands: File Saves & Pickers ----
 
 #[tauri::command]
@@ -315,16 +356,20 @@ async fn app_read_clipboard_files() -> Result<Vec<WirePickedFile>, String> {
 // ---- Tauri IPC Commands: Notifications & App UX ----
 
 #[tauri::command]
-async fn notifications_enabled(state: State<'_, AppState>) -> Result<bool, String> {
-    Ok(state.prefs.lock().await.system_notifications)
+async fn notifications_level(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state.prefs.lock().await.notification_level.clone())
 }
 
 #[tauri::command]
-async fn notifications_set_enabled(state: State<'_, AppState>, on: bool) -> Result<bool, String> {
+async fn notifications_set_level(
+    state: State<'_, AppState>,
+    level: String,
+) -> Result<String, String> {
+    let selected = parse_notification_level(&level).to_string();
     let mut guard = state.prefs.lock().await;
-    if guard.system_notifications != on {
+    if guard.notification_level != selected {
         let mut next = guard.clone();
-        next.system_notifications = on;
+        next.notification_level = selected;
         match state.storage.save_prefs(&next) {
             Ok(()) => *guard = next,
             Err(err) => {
@@ -332,7 +377,7 @@ async fn notifications_set_enabled(state: State<'_, AppState>, on: bool) -> Resu
             }
         }
     }
-    Ok(guard.system_notifications)
+    Ok(guard.notification_level.clone())
 }
 
 #[tauri::command]
@@ -341,8 +386,8 @@ async fn notifications_show(
     state: State<'_, AppState>,
     alert: DesktopAlertInput,
 ) -> Result<(), String> {
-    let enabled = state.prefs.lock().await.system_notifications;
-    if !enabled {
+    let level = state.prefs.lock().await.notification_level.clone();
+    if !alert_shows(&level, alert.rings.as_deref()) {
         return Ok(());
     }
     let _ = app
@@ -446,6 +491,7 @@ fn app_log_error(message: String) {
 async fn app_reset_all_data(app: AppHandle<Wry>, state: State<'_, AppState>) -> Result<(), String> {
     let default_appearance = {
         let mut guard = state.prefs.lock().await;
+        state.previews.clear();
         state.files.cancel_all().await;
         state.direct.reset_all_data().await?;
         *guard = ClientPrefs::default();
@@ -462,13 +508,30 @@ pub fn run() {
     let storage = Storage::default_app_storage().expect("locate app data directory");
     let artifacts = ArtifactStore::default();
     let artifacts_for_protocol = artifacts.clone();
+    let previews = PreviewStore::default();
+    let previews_for_protocol = previews.clone();
+    let previews_for_nav = previews.clone();
+    let previews_for_new_win = previews.clone();
+    let previews_for_load = previews.clone();
+    #[cfg(target_os = "macos")]
+    let previews_for_terminate = previews.clone();
     let files = FileSaveManager::default();
     let attended = Arc::new(AtomicBool::new(true));
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(move |webview| {
+        // A crashed WKWebView never fires JS `pagehide`; clear active previews before reloading
+        // so `on_navigation` allows the app's own `tauri://` recovery reload.
+        previews_for_terminate.clear();
+        if let Err(err) = webview.reload() {
+            eprintln!("[codync-solo] failed to reload webview after content process termination: {err}");
+        }
+    });
+    let app = builder
         .register_uri_scheme_protocol("codync-artifact", move |_ctx, request| {
             let id = request
                 .uri()
@@ -480,6 +543,26 @@ pub fn run() {
                     .status(StatusCode::OK)
                     .header("content-type", "text/html; charset=utf-8")
                     .body(html)
+                    .unwrap_or_else(|_| Response::new(Vec::new())),
+                None => Response::builder()
+                    .status(StatusCode::NOT_FOUND)
+                    .header("content-type", "text/plain; charset=utf-8")
+                    .body(Vec::new())
+                    .unwrap_or_else(|_| Response::new(Vec::new())),
+            }
+        })
+        .register_uri_scheme_protocol(PREVIEW_SCHEME, move |_ctx, request| {
+            let id = request
+                .uri()
+                .host()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            match previews_for_protocol.get(&id) {
+                Some(pdf) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "application/pdf")
+                    .header("x-content-type-options", "nosniff")
+                    .body(pdf)
                     .unwrap_or_else(|_| Response::new(Vec::new())),
                 None => Response::builder()
                     .status(StatusCode::NOT_FOUND)
@@ -505,6 +588,7 @@ pub fn run() {
             app.manage(AppState {
                 direct,
                 artifacts,
+                previews,
                 files,
                 storage,
                 prefs: Mutex::new(prefs),
@@ -545,22 +629,27 @@ pub fn run() {
             // Let DOM onDrop receive Finder file drops directly in the reused composer.
             .disable_drag_drop_handler()
             .initialization_script(&init_script)
+            .on_page_load(move |_window, payload| {
+                if payload.event() == tauri::webview::PageLoadEvent::Started
+                    && payload.url().scheme() == "tauri"
+                {
+                    previews_for_load.clear();
+                }
+            })
             .on_navigation(move |url| {
-                let scheme = url.scheme();
-                // On macOS, Wry passes subframe navigations here too; allow http(s) so sandboxed
-                // BrowserTab preview iframes render, while blocking file:/javascript:/smb:/etc.
-                if matches!(
-                    scheme,
-                    "tauri" | "codync-artifact" | "about" | "blob" | "http" | "https"
-                ) {
+                let preview_active = previews_for_nav.is_active();
+                if should_allow_navigation(url, preview_active) {
                     return true;
                 }
-                if scheme == "mailto" {
+                if !preview_active && url.scheme() == "mailto" {
                     let _ = nav_handle.opener().open_url(url.as_str(), None::<&str>);
                 }
                 false
             })
             .on_new_window(move |url, _features| {
+                if previews_for_new_win.is_active() {
+                    return tauri::webview::NewWindowResponse::Deny;
+                }
                 if matches!(url.scheme(), "http" | "https" | "mailto") {
                     let _ = new_win_handle.opener().open_url(url.as_str(), None::<&str>);
                 }
@@ -596,6 +685,7 @@ pub fn run() {
                     let h = emit_handle.clone();
                     tauri::async_runtime::spawn(async move {
                         if let Some(st) = h.try_state::<AppState>() {
+                            st.previews.clear();
                             st.direct.close_all().await;
                             st.files.cancel_all().await;
                         }
@@ -619,6 +709,9 @@ pub fn run() {
             direct_stream_close,
             artifacts_show,
             artifacts_open_in_browser,
+            previews_show,
+            previews_hide,
+            previews_clear,
             files_begin,
             files_write,
             files_finish,
@@ -626,8 +719,8 @@ pub fn run() {
             app_pick_files,
             app_pick_export,
             app_read_clipboard_files,
-            notifications_enabled,
-            notifications_set_enabled,
+            notifications_level,
+            notifications_set_level,
             notifications_show,
             app_attended,
             app_open_external,
@@ -656,6 +749,7 @@ pub fn run() {
             let h = app_handle.clone();
             tauri::async_runtime::block_on(async move {
                 if let Some(st) = h.try_state::<AppState>() {
+                    st.previews.clear();
                     st.direct.close_all().await;
                     st.files.cancel_all().await;
                 }
@@ -687,5 +781,22 @@ mod tests {
         ));
         assert!(!is_allowed_settings_url("https://example.com"));
         assert!(!is_allowed_settings_url("file:///Applications"));
+    }
+
+    #[test]
+    fn navigation_locks_to_preview_scheme_while_pdf_preview_is_active() {
+        let preview = Url::parse("codync-preview://00000000-0000-4000-8000-000000000001").unwrap();
+        let app_url = Url::parse("tauri://localhost/index.html?window=chat").unwrap();
+        let external = Url::parse("https://example.com/phish").unwrap();
+        let file_url = Url::parse("file:///etc/passwd").unwrap();
+
+        assert!(should_allow_navigation(&preview, true));
+        assert!(!should_allow_navigation(&app_url, true));
+        assert!(!should_allow_navigation(&external, true));
+        assert!(!should_allow_navigation(&file_url, true));
+
+        assert!(should_allow_navigation(&app_url, false));
+        assert!(should_allow_navigation(&external, false));
+        assert!(!should_allow_navigation(&file_url, false));
     }
 }

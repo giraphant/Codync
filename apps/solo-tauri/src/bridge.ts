@@ -1,3 +1,4 @@
+import type { DeviceLevel } from '@shared/alerts.ts'
 import type { Appearance } from '@shared/appearance.ts'
 import type { DirectComputer, DirectPairingInput, DirectState } from '@shared/direct.ts'
 import type {
@@ -62,7 +63,7 @@ const DEFAULT_BOOT: TauriBootConfig = {
   appName: 'Codync Solo',
   appScheme: 'codync',
   hostPort: 0,
-  appVersion: '2.60.0',
+  appVersion: '2.63.0',
   clientOnly: true,
   computerName: 'Mac',
   openedAtLogin: false,
@@ -203,6 +204,7 @@ export function createTauriBridge(runtime: TauriRuntime, bootOverride?: Partial<
     for (const close of [...streamClosers.values()]) close()
     streamClosers.clear()
     streams.clear()
+    void runtime.invoke('previews_clear').catch(noop)
   })
 
   let lastAttention: boolean | null = null
@@ -383,8 +385,8 @@ export function createTauriBridge(runtime: TauriRuntime, bootOverride?: Partial<
 
     notifications: {
       supported: true,
-      enabled: () => runtime.invoke<boolean>('notifications_enabled'),
-      setEnabled: (on: boolean) => runtime.invoke<boolean>('notifications_set_enabled', { on }),
+      level: () => runtime.invoke<DeviceLevel>('notifications_level'),
+      setLevel: (level: DeviceLevel) => runtime.invoke<DeviceLevel>('notifications_set_level', { level }),
       show: (alert) => {
         void runtime.invoke('notifications_show', { alert }).catch(noop)
       },
@@ -437,6 +439,12 @@ export function createTauriBridge(runtime: TauriRuntime, bootOverride?: Partial<
         runtime.invoke<void>('artifacts_show', { id, htmlBase64: bytesToBase64(html) }),
       openInBrowser: (id: string, html: Uint8Array) =>
         runtime.invoke<void>('artifacts_open_in_browser', { id, htmlBase64: bytesToBase64(html) }),
+    },
+
+    previews: {
+      show: (id: string, pdf: Uint8Array) =>
+        runtime.invoke<string>('previews_show', { id, pdfBase64: bytesToBase64(pdf) }),
+      hide: (id: string) => runtime.invoke<void>('previews_hide', { id }),
     },
 
     files: {
